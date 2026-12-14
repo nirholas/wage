@@ -34,9 +34,9 @@ async function payerAccount(env, request, payer) {
   let created = false;
   if (!acct) {
     const id = newId('acct');
-    await run(env.DB, 'INSERT OR IGNORE INTO accounts (id, address, name, is_agent, created_at) VALUES (?, ?, ?, 1, ?)', id, payer, `agent-${payer.slice(2, 8)}`, now());
+    // Only the request whose insert won counts as creating it (two first payments can race).
+    created = (await run(env.DB, 'INSERT OR IGNORE INTO accounts (id, address, name, is_agent, created_at) VALUES (?, ?, ?, 1, ?)', id, payer, `agent-${payer.slice(2, 8)}`, now())) > 0;
     acct = await one(env.DB, 'SELECT * FROM accounts WHERE address = ?', payer);
-    created = true;
   }
   // New account: the payment is its only asset, so the key exposes nothing beyond the amount paid.
   return { acct, apiKey: created ? await issueApiKey(env, acct.id, 'x402') : null, created };
