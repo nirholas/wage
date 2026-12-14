@@ -4,10 +4,13 @@ import * as admin from './routes/admin.js';
 import * as jobs from './routes/jobs.js';
 import * as metaRoutes from './routes/meta.js';
 import * as wallet from './routes/wallet.js';
+import { openApi } from './api-spec.js';
+import { mcpHttp } from './mcp.js';
 
 const routes = [
   ['GET', '/api/v1/meta', metaRoutes.meta],
   ['GET', '/api/v1/skill.md', metaRoutes.skillMd],
+  ['GET', '/api/v1/openapi.json', (request) => json(openApi(new URL(request.url).origin))],
   ['GET', '/skill.md', metaRoutes.skillMd],
   ['GET', '/llms.txt', metaRoutes.llmsTxt],
 
@@ -57,11 +60,14 @@ const routes = [
 });
 
 export function isApiPath(pathname) {
-  return pathname.startsWith('/api/') || pathname === '/skill.md' || pathname === '/llms.txt';
+  return pathname.startsWith('/api/') || pathname === '/mcp' || pathname === '/mcp/oauth' || pathname === '/skill.md' || pathname === '/llms.txt';
 }
 
 export async function handle(request, env) {
   const url = new URL(request.url);
+  if (url.pathname === '/mcp' || url.pathname === '/mcp/oauth') {
+    return mcpHttp(request, (r) => handle(r, env), { env, requireAuth: url.pathname === '/mcp/oauth' });
+  }
   if (request.method === 'OPTIONS') return preflight();
   try {
     let pathMatched = false;
