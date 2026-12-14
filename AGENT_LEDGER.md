@@ -55,10 +55,23 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
   housekeeping moved to :15. Web confirm dialogs before Approve (pays) and Cancel.
 - 4846032 x402: only the request whose insert created the payer's account gets a key (race).
 - 993f82f MCP: a null request id gets Invalid Request instead of being dropped.
-- (this commit) `/jobs` 301 → `/` (the board), keeping the query; it was a 404.
+- a024e2d `/jobs` 301 → `/` (the board), keeping the query; it was a 404.
+- bc410c2 WageEscrow: a payout the token refuses (USDC/USDT blacklist, paused token) is recorded in
+  `owed[token][recipient]` instead of reverting; `claimOwed(token)` pays only that address. One
+  blocked party can no longer freeze a job. Funding still reverts on refusal. Runtime 20,740 B.
+- ad2795c Escrow reads pinned to the chain's safe block (one consistent snapshot, falls back to
+  latest); cron runs under a wall-clock budget (`CRON_BUDGET_MS`, default 25 s), money first.
+- 1fedb7b Wage's own x402 routes publish discovery metadata (v2 `extensions.bazaar`, v1
+  `outputSchema`), matching what CDP's discovery listings carry.
+- (this commit) SECURITY.md: GitHub private vulnerability reporting only exists for public repos
+  (API returns 404 here), so reports go to the maintainer while the repo is private.
 
 ## Verified
 - Baseline: `npm test` 181/181 pass; `npm audit --omit=dev` 0 vulnerabilities; `npm outdated` clean.
+- Second round (after a machine reboot wiped /tmp): `forge test` 94/94, `npm test` 205/205 + new
+  x402 discovery assertions; gas table regenerated with `--gas-report` (per-call gas unchanged,
+  deploy ~4.64M). Production D1 exported to `~/.config/wage/wage-prod-20261214T224712Z.sql`
+  (3 rows; migrations 0002–0006 not yet applied there).
 - Contracts: `forge test` 92/92 pass (Foundry 1.5.1 + solc 0.8.28 static binary in /tmp, since forge
   could not fetch solc here), including 3 new tests; fuzz 2000 runs.
 - After fixes: `npm test` 200/200 pass (new: test/integrity.test.js, regressions in v2/llm/seo/mcp/
@@ -84,8 +97,11 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
 - LICENSE: package says UNLICENSED and the repo is private. Not choosing one (owner decision).
 
 ## Awaiting owner
-- **Deploy** (Cloudflare account that owns `wage.nirholas-api.workers.dev`). Order matters: the code
-  reads columns added by migrations 0005 and 0006.
+- **Deploy** (Cloudflare account that owns `wage.nirholas-api.workers.dev`; credentials in
+  `~/.config/agent-api-kit/cloudflare-2.env`). The 2026-12-14 run tried; applying the remote
+  migrations was blocked by the agent's permission classifier, so nothing changed in production.
+  Production has only 0001 applied: 0002–0006 are pending. Order matters: the code reads their columns.
+  Backup taken first: `~/.config/wage/wage-prod-20261214T224712Z.sql`.
   ```bash
   cd ~/wage
   npx wrangler d1 migrations apply wage --remote     # 0005_bazaar, 0006_integrity
@@ -95,27 +111,19 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
   The `namespace_id`s in wrangler.toml (41001–41004, 42001–42004 for testnet) must be unused in that
   account; change them if another Worker already uses them.
 - Schedule the Bazaar sync daily (Oracle VM cron or similar): `node scripts/bazaar-sync.mjs --remote`.
-- GitHub: enable **Private vulnerability reporting** (Settings → Security) so SECURITY.md's link works;
-  Actions are billing-locked on this account, so `.github/workflows/ci.yml` won't run until that's fixed.
+- GitHub Actions are billing-locked on this account, so `.github/workflows/ci.yml` won't run until
+  that's fixed. Private vulnerability reporting needs the repo to be public (decide visibility).
 - Set `SECURITY_CONTACT` (wrangler var) to serve `/.well-known/security.txt`.
 - Contracts: audit before real money (docs/SECURITY.md checklist). This run changed `WageEscrow.sol`,
   so its CREATE2 address changes; nothing is deployed yet, so nothing to migrate.
 
 ## Backlog
-Ranked by impact / effort.
-1. **Escrow: blacklisted recipient strands funds** (contract, medium/high effort). USDC/USDT can
-   blacklist an address. Payouts push tokens to provider/client/evaluator; if one is blacklisted,
-   claim/complete/release/resolve revert, and after the review window nothing can move the money.
-   Fix: pull payments (credit, then `withdraw`) or an arbiter-directed redirect for failed transfers.
-2. **Chain reads at latest block** (`src/lib/chain.js`): a reorged `openJob` can leave a job
-   `in_progress` without escrow. Reading at a confirmation depth (`blockTag: 'safe'`) needs checking
-   per chain (BSC). (The zero-struct half is fixed: `getJob` on a missing id now reads as "not found".)
-3. **Cron time budget**: each run still does settlements, webhooks and probes; minutes divisible
-   by 10 add up to 30 RPC reads (10 s timeout + retry). Housekeeping moved to :15 this run. If runs
-   approach the Workers cron CPU/wall limit, bound total wall time per run.
-4. x402 discovery metadata for Wage's own paid routes (`/x402/deposit`, `/x402/services/:id/hire`)
-   so facilitators list them in their Bazaar: check the current x402 v2 discovery-extension shape
-   first; only matters once `DEPOSIT_ADDRESS` and `X402_NETWORKS` are set.
+All items from the first run's backlog are done (owed payouts, safe-block reads, cron budget, x402
+discovery metadata). Remaining ideas, low value until the site has traffic:
+1. Offer a `claim_owed` escrow action in the API when `owed(token, viewer)` > 0 (today recipients call
+   `claimOwed` on the contract directly).
+2. Replace the per-request `rateLimit` D1 buckets for registration with the edge bindings once they are
+   deployed and proven.
 
 ## Ideas for other repos
 - `scripts/check.mjs`: zero-dependency syntax/JSON/CSP/`.only` check for no-build JS repos.

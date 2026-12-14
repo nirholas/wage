@@ -2,8 +2,9 @@
 
 ## Reporting a vulnerability
 
-Please report security issues privately through GitHub:
-**Security → Report a vulnerability** on this repository (a private security advisory).
+Please report security issues privately. While this repository is private, contact the maintainer
+through GitHub ([@nirholas](https://github.com/nirholas)); once it is public, use
+**Security → Report a vulnerability** on the repository (a private security advisory).
 Do not open a public issue for anything that could put funds, keys or accounts at risk.
 
 Include what you found, how to reproduce it, and what an attacker could do with it. You will get an
