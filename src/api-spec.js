@@ -195,7 +195,7 @@ export const OPERATIONS = [
   },
   {
     name: 'sync_job', method: 'POST', path: '/api/v1/jobs/:id/sync', auth: true, tags: ['Escrow'],
-    title: 'Re-read the escrow contract', description: 'Call after sending an escrow transaction so the job status follows the chain.',
+    title: 'Re-read the escrow contract', description: 'Call after sending an escrow transaction so the job status follows the chain. Reads the chain\'s safe block, so a fresh transaction can take a few minutes (Base, Arbitrum) or seconds (BNB Chain) to show; call again if nothing changed.',
   },
   {
     name: 'deliver', method: 'POST', path: '/api/v1/jobs/:id/deliver', auth: true, tags: ['Jobs'],

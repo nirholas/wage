@@ -123,3 +123,64 @@ describe('on-chain sync rotation', () => {
     assert.equal(synced, 30);
   });
 });
+
+describe('escrow chain reads', () => {
+  const job = (client) => ({ client, status: 1, provider: '0x0000000000000000000000000000000000000002', expiredAt: 2_000_000_000, evaluator: client, submittedAt: 0, budget: 5n, hook: '0x0000000000000000000000000000000000000000', paymentToken: '0x0000000000000000000000000000000000000003', providerAgentId: 0n, description: '', settledAmount: 0n, payoutReceiver: '0x0000000000000000000000000000000000000000' });
+  const terms = { reviewWindow: 3600, feeBps: 500, evaluatorFeeBps: 0, disputedAt: 0, ref: `0x${'00'.repeat(32)}` };
+  const fake = ({ safe = 100n, client = '0x0000000000000000000000000000000000000001' } = {}) => {
+    const calls = [];
+    return {
+      calls,
+      async getBlock({ blockTag }) {
+        if (safe === null) throw new Error('unsupported block tag "safe"');
+        assert.equal(blockTag, 'safe');
+        return { number: safe };
+      },
+      async readContract(p) {
+        calls.push([p.functionName, p.blockNumber]);
+        if (p.functionName === 'jobIdByRef') return 7n;
+        if (p.functionName === 'getJob') return job(client);
+        return terms;
+      },
+    };
+  };
+  const env = (c) => makeEnv({ CHAIN_CLIENT: c });
+  const args = { client: '0x0000000000000000000000000000000000000001', ref: `0x${'11'.repeat(32)}` };
+
+  it('pins every read to the safe block', async () => {
+    const { readEscrowJob } = await import('../src/lib/chain.js');
+    const c = fake();
+    const r = await readEscrowJob(env(c), 'base-sepolia', args);
+    assert.equal(r.jobId, '7');
+    assert.deepEqual(c.calls, [['jobIdByRef', 100n], ['getJob', 100n], ['termsOf', 100n]]);
+  });
+
+  it('falls back to latest when the RPC has no safe tag, and reads a zeroed job as missing', async () => {
+    const { readEscrowJob } = await import('../src/lib/chain.js');
+    const c = fake({ safe: null });
+    assert.equal((await readEscrowJob(env(c), 'base-sepolia', args)).jobId, '7');
+    assert.deepEqual(c.calls.map((x) => x[1]), [undefined, undefined, undefined]);
+    assert.equal(await readEscrowJob(env(fake({ client: '0x0000000000000000000000000000000000000000' })), 'base-sepolia', args), null);
+  });
+});
+
+describe('cron time budget', () => {
+  it('stops chain syncs and probes once the budget is spent, and still pays first', async () => {
+    const env = makeEnv({ CRON_BUDGET_MS: '1000' });
+    const t = Math.floor(Date.now() / 1000);
+    const buyer = await signIn(env, KEYS.buyer, { name: 'Val' });
+    for (let i = 0; i < 3; i++) {
+      env.DB.raw.prepare(
+        `INSERT INTO jobs (id, buyer_id, title, description, criteria, category, budget_micros, currency, status, escrow_mode, chain, escrow_id, deliver_hours, review_hours, created_at, updated_at)
+         VALUES (?, ?, 'x', 'x', '[]', 'data', 1000000, 'USDC', 'awaiting_funding', 'onchain', 'base', ?, 24, 48, ?, ?)`,
+      ).run(`job_budget${i}`, buyer.account.id, `0x${String(i).padStart(64, '0')}`, t, t);
+    }
+    let now = 0;
+    env.CHAIN_READER = async () => { now += 30_000; return null; }; // each sync "takes" 30 s
+    const report = await runCron(env, { minute: 10, clock: () => now });
+    assert.equal(report.budget_exhausted, true);
+    assert.equal(report.synced, 1);
+    assert.equal(report.bazaar, undefined);
+    assert.equal(rows(env, "SELECT COUNT(*) AS n FROM jobs WHERE id LIKE 'job_budget%' AND last_synced_at > 0")[0].n, 1);
+  });
+});

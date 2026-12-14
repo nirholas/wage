@@ -95,17 +95,32 @@ function client(env, chain) {
  * {jobId, status, disputed, client, provider, evaluator, token, budget, settled, submittedAt,
  *  expiredAt, reviewWindow, feeBps, ref}. Tests replace this with env.CHAIN_READER.
  */
+/**
+ * The block escrow reads are pinned to: the chain's "safe" head, so a funding or payout that a reorg
+ * could still undo is not acted on (Base/Arbitrum: usually a few minutes behind; BNB Chain: seconds).
+ * Every read in one sync uses the same block, so the three calls see one consistent state. An RPC
+ * without the "safe" tag falls back to the latest block.
+ */
+export async function safeBlock(c) {
+  try {
+    const b = await c.getBlock({ blockTag: 'safe' });
+    return b?.number ?? undefined;
+  } catch (e) {
+    console.warn('safe block unavailable, reading latest:', e?.shortMessage || e?.message || e);
+    return undefined;
+  }
+}
+
 export async function readEscrowJob(env, chain, { client: buyer, ref, jobId }) {
   if (env.CHAIN_READER) return env.CHAIN_READER(chain, { client: buyer, ref, jobId });
-  const c = client(env, chain);
+  const c = env.CHAIN_CLIENT || client(env, chain);
   const address = escrowAddress(env, chain);
+  const blockNumber = await safeBlock(c);
+  const read = (functionName, args) => c.readContract({ address, abi: ESCROW_ABI, functionName, args, ...(blockNumber != null ? { blockNumber } : {}) });
   let id = jobId != null ? BigInt(jobId) : 0n;
-  if (!id) id = await c.readContract({ address, abi: ESCROW_ABI, functionName: 'jobIdByRef', args: [getAddress(buyer), ref] });
+  if (!id) id = await read('jobIdByRef', [getAddress(buyer), ref]);
   if (!id) return null;
-  const [j, t] = await Promise.all([
-    c.readContract({ address, abi: ESCROW_ABI, functionName: 'getJob', args: [id] }),
-    c.readContract({ address, abi: ESCROW_ABI, functionName: 'termsOf', args: [id] }),
-  ]);
+  const [j, t] = await Promise.all([read('getJob', [id]), read('termsOf', [id])]);
   // getJob on an id that doesn't exist (e.g. a reorged openJob) returns a zeroed struct, not a revert.
   if (/^0x0{40}$/i.test(String(j.client))) return null;
   return {

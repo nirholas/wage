@@ -16,10 +16,20 @@ import { loadJob, settleToAgent, syncCancelled, syncRow } from './routes/jobs.js
  *  - x402 Bazaar: probe a few due endpoints (BAZAAR_PROBES a minute, default 6; 0 turns it off)
  *    and roll reliability up per provider (hourly)
  *  - housekeeping: expired challenges, old events and delivered webhooks (hourly, at :15)
+ *
+ * Money first (auto-pay), then the optional work under a wall-clock budget (CRON_BUDGET_MS, default
+ * 25 s): once it is spent, chain syncs and probes stop and pick up on the next run.
  */
-export async function runCron(env, { minute = new Date().getUTCMinutes() } = {}) {
+export async function runCron(env, { minute = new Date().getUTCMinutes(), clock = Date.now } = {}) {
   const t = now();
+  const started = clock();
+  const budget = Number(env.CRON_BUDGET_MS) > 0 ? Number(env.CRON_BUDGET_MS) : 25_000;
   const report = { auto_paid: 0, synced: 0, sync_errors: 0 };
+  const spent = () => {
+    if (clock() - started < budget) return false;
+    report.budget_exhausted = true;
+    return true;
+  };
 
   report.webhooks = await deliverDue(env).catch((e) => ({ error: String(e?.message || e) }));
 
@@ -49,6 +59,7 @@ export async function runCron(env, { minute = new Date().getUTCMinutes() } = {})
       "SELECT id FROM jobs WHERE escrow_mode = 'onchain' AND status IN ('awaiting_funding', 'in_progress', 'delivered', 'disputed') ORDER BY last_synced_at ASC LIMIT 25",
     );
     for (const { id } of active) {
+      if (spent()) break;
       await run(env.DB, 'UPDATE jobs SET last_synced_at = ? WHERE id = ?', now(), id);
       try {
         await syncRow(env, await loadJob(env, id));
@@ -68,6 +79,7 @@ export async function runCron(env, { minute = new Date().getUTCMinutes() } = {})
       now() - 14 * 86400,
     );
     for (const { id } of late) {
+      if (spent()) break;
       await run(env.DB, 'UPDATE jobs SET last_synced_at = ? WHERE id = ?', now(), id);
       try {
         await syncCancelled(env, await loadJob(env, id));
@@ -78,7 +90,7 @@ export async function runCron(env, { minute = new Date().getUTCMinutes() } = {})
   }
 
   const probes = Number.parseInt(env.BAZAAR_PROBES ?? '6', 10);
-  report.bazaar = await probeDue(env, { limit: Number.isFinite(probes) ? Math.min(20, Math.max(0, probes)) : 6 }).catch((e) => ({ error: String(e?.message || e) }));
+  if (!spent()) report.bazaar = await probeDue(env, { limit: Number.isFinite(probes) ? Math.min(20, Math.max(0, probes)) : 6 }).catch((e) => ({ error: String(e?.message || e) }));
   if (minute === 30) report.reliability = await rollupReliability(env).catch((e) => ({ error: String(e?.message || e) }));
 
   // Housekeeping at :15, away from the on-chain sync (every 10 minutes) and the roll-up (:30), so no
