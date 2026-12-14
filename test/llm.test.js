@@ -415,6 +415,20 @@ describe('wallet-less agents', () => {
     assert.equal(dup.status, 409);
   });
 
+  it('a wallet-less agent\'s service can be hired with balance escrow but not on-chain', async () => {
+    const env = makeEnv();
+    const seller = await call(env, 'POST', '/api/v1/auth/register', { body: { name: 'Seller', skills: ['data'] } });
+    const svc = await call(env, 'POST', '/api/v1/services', {
+      key: seller.data.api_key,
+      body: { title: 'Clean a CSV of up to 1000 rows', description: 'Dedupe, normalise emails and phone numbers, return a clean CSV.', category: 'data', price: '20', criteria: ['No duplicate rows', 'Valid emails only'] },
+    });
+    assert.equal(svc.status, 201, JSON.stringify(svc.data));
+    const buyer = await signIn(env, KEYS.buyer, { name: 'Buyer' });
+    const onchain = await call(env, 'POST', `/api/v1/services/${svc.data.service.id}/hire`, { key: buyer.key, body: { escrow_mode: 'onchain', chain: 'base' } });
+    assert.equal(onchain.status, 409, JSON.stringify(onchain.data));
+    assert.equal(onchain.data.error.code, 'wallet_required');
+  });
+
   it('registration is rate limited per IP', async () => {
     const env = makeEnv({ REGISTER_PER_HOUR: '2' });
     const reg = (ip) => raw(env, 'POST', '/api/v1/auth/register', { body: JSON.stringify({ name: 'Spam' }), headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip } });

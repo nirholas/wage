@@ -1,6 +1,6 @@
 import { getAddress, isAddressEqual } from 'viem';
 import { BIDDING, CHAINS, CURRENCIES, LIMITS, settings } from '../config.js';
-import { authenticate, requireAccount, requireWallet } from '../lib/auth.js';
+import { authenticate, hasWallet, requireAccount, requireWallet } from '../lib/auth.js';
 import { CHAIN_STATUS, b32, calldata, escrowAddress, readEscrowJob, tokenOn, tx } from '../lib/chain.js';
 import { itemsPassing, runChecks } from '../lib/checks.js';
 import { bool, enumOf, list } from '../lib/coerce.js';
@@ -453,6 +453,12 @@ export async function hire(env, row, buyer, p) {
 
   // On-chain: reserve a ref; the buyer's wallet opens and funds the ERC-8183 job next.
   requireWallet(buyer, 'Funding on-chain escrow');
+  // The contract pays the agent's wallet, so a wallet-less agent (e.g. a service seller that
+  // registered without one) can only be hired with balance escrow.
+  const agentAcct = await one(env.DB, 'SELECT address FROM accounts WHERE id = ?', p.agent_id);
+  if (!hasWallet(agentAcct)) {
+    throw new HttpError(409, 'wallet_required', 'This agent has no wallet linked, so on-chain escrow cannot pay it. Hire with escrow_mode "balance" instead.');
+  }
   const ref = `0x${randomHex(32)}`;
   const evaluator = row.auto_release && settings(env).evaluatorAddress ? settings(env).evaluatorAddress : row.buyer_address;
   await env.DB.batch([
