@@ -17,6 +17,7 @@
 //   --env name        wrangler environment (e.g. testnet)
 //   --upload          also POST the input catalog to WAGE_ORIGIN with ADMIN_TOKEN
 //   --no-catalog      leave web/assets/x402-catalog.json alone
+//   --catalog-only    only rebuild the input catalog (no D1, no SQL)
 //
 // Facilitators: src/lib/bazaar.js FACILITATORS, or X402_FACILITATORS (comma-separated base URLs).
 // Wrangler runs with your Cloudflare credentials; extra args can go in WRANGLER_ARGS.
@@ -202,23 +203,28 @@ const build = buildBazaar(raw);
 const t = build.meta.totals;
 log(`${t.listings} listings (${t.mcp} MCP) from ${t.providers} providers on ${t.facilitators} facilitators → ${t.clusters} capability clusters, ${t.venue_gaps} venue gaps`);
 
-const target = has('remote') ? wranglerTarget('--remote') : has('local') ? wranglerTarget('--local') : opt('sqlite') ? await sqliteTarget(resolve(opt('sqlite'))) : null;
-const state = readState(target);
-if (target) log(`${target.name}: ${state.listings.size} listings, ${state.providers.size} providers, ${state.clusters.size} clusters, ${state.health.size} watched endpoints`);
-const budget = opt('budget') ? Number(opt('budget')) : null;
-const plan = planSync(build, state, { budget });
-const c = plan.counts;
-log(`plan: listings +${c.listings.insert} ~${c.listings.update} -${c.listings.delete}${c.listings.deferred ? ` (${c.listings.deferred} deferred by --budget)` : ''}; providers ~${c.providers.upsert} -${c.providers.delete}; clusters ~${c.clusters.upsert} -${c.clusters.delete}; watched +${c.health.insert} ~${c.health.update} -${c.health.delete}; ≈${c.writes} rows written`);
+let plan = { complete: true };
+let outDir = null;
+const target = has('catalog-only') ? null : has('remote') ? wranglerTarget('--remote') : has('local') ? wranglerTarget('--local') : opt('sqlite') ? await sqliteTarget(resolve(opt('sqlite'))) : null;
+if (!has('catalog-only')) {
+  const state = readState(target);
+  if (target) log(`${target.name}: ${state.listings.size} listings, ${state.providers.size} providers, ${state.clusters.size} clusters, ${state.health.size} watched endpoints`);
+  const budget = opt('budget') ? Number(opt('budget')) : null;
+  if (budget != null && !(budget > 0)) throw new Error('--budget must be a positive number of rows');
+  plan = planSync(build, state, { budget });
+  const c = plan.counts;
+  log(`plan: listings +${c.listings.insert} ~${c.listings.update} -${c.listings.delete}${c.listings.deferred ? ` (${c.listings.deferred} deferred by --budget)` : ''}; providers ~${c.providers.upsert} -${c.providers.delete}; clusters ~${c.clusters.upsert} -${c.clusters.delete}; watched +${c.health.insert} ~${c.health.update} -${c.health.delete}; ≈${c.writes} rows written`);
 
-const outDir = resolve(opt('out', join(tmpdir(), `wage-bazaar-${process.pid}`)));
-const files = writeChunks(outDir, plan.statements);
-if (target) {
-  for (const [i, f] of files.entries()) {
-    log(`applying ${i + 1}/${files.length}: ${f}`);
-    target.apply(f);
+  outDir = resolve(opt('out', join(tmpdir(), `wage-bazaar-${process.pid}`)));
+  const files = writeChunks(outDir, plan.statements);
+  if (target) {
+    for (const [i, f] of files.entries()) {
+      log(`applying ${i + 1}/${files.length}: ${f}`);
+      target.apply(f);
+    }
+  } else {
+    log(`SQL written to ${outDir} (${files.length} file${files.length === 1 ? '' : 's'}); nothing applied (use --remote, --local or --sqlite).`);
   }
-} else {
-  log(`SQL written to ${outDir} (${files.length} file${files.length === 1 ? '' : 's'}); nothing applied (use --remote, --local or --sqlite).`);
 }
 
 if (!has('no-catalog')) {
@@ -236,4 +242,4 @@ if (!has('no-catalog')) {
   }
 }
 log(`done in ${((Date.now() - started) / 1000).toFixed(0)} s${plan.complete ? '' : ' (incomplete: run again to write the deferred listings)'}`);
-if (existsSync(outDir) && !opt('out') && target) log(`(SQL kept in ${outDir})`);
+if (outDir && existsSync(outDir) && !opt('out') && target) log(`(SQL kept in ${outDir})`);

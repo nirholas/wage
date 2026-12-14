@@ -5,7 +5,7 @@
 // Data: x402_listings / x402_providers / x402_clusters (written by scripts/bazaar-sync.mjs) and
 // x402_health (written by the cron's probes). Provider-written text is under `untrusted`.
 
-import { facilitatorLabel, facilitatorTag, healthView, matchLabel, verdict, words } from '../lib/bazaar.js';
+import { facilitatorLabel, facilitatorTag, healthView, matchLabel, reliabilityOf, verdict, words } from '../lib/bazaar.js';
 import { all, one, parseJsonCol } from '../lib/db.js';
 import { bad, json, notFound } from '../lib/http.js';
 import { now } from '../lib/ids.js';
@@ -18,6 +18,11 @@ const intIn = (v, d, lo, hi) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
 };
 const pick = (v, allowed, d) => (allowed.includes(v) ? v : d);
+/** ?network=base: verdicts only among offers payable on that network (an agent's wallet lives on one). */
+const networkParam = (sp) => {
+  const n = (sp.get('network') || '').toLowerCase().trim();
+  return /^[a-z0-9][a-z0-9:-]{1,39}$/.test(n) ? n : null;
+};
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:\d{1,5})?$/;
 
 /** URL slug of a cluster key: cap:read-web → read-web, venue:abc → venue-abc. */
@@ -30,14 +35,17 @@ export const clusterKey = (slug) => {
 
 // ------------------------------------------------------------------ snapshot facts (per isolate, short-lived)
 
+// Keyed by name only: with D1 read replication every request gets its own session object, so a
+// key on env.DB would never hit. The facts change once a sync (or an hourly roll-up), so a minute
+// of staleness per isolate is fine. The parsed value is shared; callers must not mutate it.
 const memo = new Map();
 async function kv(env, name, ttl = 60) {
   const hit = memo.get(name);
   const t = Date.now();
-  if (hit && hit.env === env.DB && t - hit.at < ttl * 1000) return hit.value;
+  if (hit && t - hit.at < ttl * 1000) return hit.value;
   const row = await one(env.DB, 'SELECT value, updated_at FROM intel_kv WHERE name = ?', name);
   const value = row ? { ...parseJsonCol(row.value, {}), updated_at: row.updated_at } : null;
-  memo.set(name, { env: env.DB, at: t, value });
+  memo.set(name, { at: t, value });
   return value;
 }
 
@@ -108,7 +116,7 @@ function providerView(r, rel) {
     topics: parseJsonCol(r.topics, []),
     competes_in: r.competes,
     cheapest_in: r.cheapest,
-    reliability: rel?.[r.host] || null,
+    reliability: rel?.hosts?.[r.host] || null,
     untrusted: { services: parseJsonCol(r.services, []), description: r.description },
   };
 }
@@ -122,6 +130,7 @@ function offerView(o) {
     method: o.method,
     price: usd(o.price),
     network: o.network,
+    networks: o.networks || null,
     calls_30d: o.calls,
     facilitators: o.facilitators.map((h) => ({ host: h, name: facilitatorLabel(h) })),
     match: o.matchLabel,
@@ -130,9 +139,9 @@ function offerView(o) {
   };
 }
 
-function clusterView(r, healthByUid, { offers = 'all' } = {}) {
+function clusterView(r, healthByUid, { offers = 'all', network = null } = {}) {
   const cluster = { key: r.key, kind: r.kind, median: r.median_price, offers: parseJsonCol(r.offers, []) };
-  const v = verdict(cluster, healthByUid);
+  const v = verdict(cluster, healthByUid, { network });
   for (const o of v.offers) o.healthRaw = healthByUid.get(o.uid);
   const out = {
     key: r.key,
@@ -157,9 +166,9 @@ function clusterView(r, healthByUid, { offers = 'all' } = {}) {
           real_spread_pct: v.real_spread_pct,
           saving_vs_median_pct: v.saving_vs_median_pct,
           avoid: v.avoid,
-          summary: summaryLine(r, v),
+          summary: summaryLine(r, v, network),
         }
-      : { pay: null, verified: false, avoid: v.avoid, summary: 'No usable offer: every listing is down, unpaywalled or a different product.' },
+      : { pay: null, verified: false, avoid: v.avoid, summary: network ? `No usable offer payable on ${network}.` : 'No usable offer: every listing is down, unpaywalled or a different product.' },
     untrusted: { description: r.description },
   };
   if (offers === 'all') out.offers = v.offers.map(offerView);
@@ -167,16 +176,16 @@ function clusterView(r, healthByUid, { offers = 'all' } = {}) {
   return out;
 }
 
-function summaryLine(r, v) {
+function summaryLine(r, v, network) {
   const p = v.pick;
-  const where = `${p.host}${r.kind === 'venue' ? ` via ${facilitatorLabel(p.facilitators[0])}` : ''}`;
+  const where = `${p.host}${r.kind === 'venue' ? ` via ${facilitatorLabel(p.facilitators[0])}` : ''}${network ? `, payable on ${network},` : ''}`;
   const check = v.verified ? 'answered 402 at its listed price when last probed' : 'not yet verified by a probe';
   const avoid = v.avoid ? `; avoid ${v.avoid} pricier or broken offer${v.avoid === 1 ? '' : 's'}` : '';
   return `Pay $${formatUsd(p.price)} at ${where} (${check})${avoid}.`;
 }
 
 /** Health rows for a set of listing uids, in one query. */
-async function healthFor(env, uids) {
+export async function healthFor(env, uids) {
   const list = [...new Set(uids)].slice(0, 2000);
   if (!list.length) return new Map();
   const rows = await all(
@@ -212,13 +221,16 @@ export async function search(request, env) {
   const network = (sp.get('network') || '').toLowerCase().slice(0, 40) || null;
   const facilitator = (sp.get('facilitator') || '').toLowerCase().slice(0, 60) || null;
   const host = (sp.get('host') || '').toLowerCase().slice(0, 200) || null;
-  const maxPrice = sp.get('max_price') ? Math.round(Number(sp.get('max_price')) * 1e6) : null;
+  const rawMax = (sp.get('max_price') || '').replace(/^\s*\$\s*|\s*(usdc?|usd)\s*$/gi, '');
+  const maxPrice = rawMax ? Math.round(Number(rawMax) * 1e6) : null;
   if (maxPrice != null && !(maxPrice > 0)) throw bad('max_price must be a positive USD amount, e.g. "0.01".');
   const sort = pick(sp.get('sort'), SORTS, q ? 'relevance' : 'calls');
   const limit = intIn(sp.get('limit'), 20, 1, 100);
   const offset = intIn(sp.get('offset'), 0, 0, 1000);
   const meta = await loadMeta(env);
-  const facHost = facilitator ? (meta?.sources || []).find((s) => s.facilitator === facilitator || s.label.toLowerCase() === facilitator)?.facilitator || facilitator : null;
+  const facHost = facilitator
+    ? (meta?.sources || []).find((s) => s.facilitator === facilitator || s.label.toLowerCase() === facilitator || facilitatorTag(s.facilitator) === facilitator)?.facilitator || facilitator
+    : null;
   const match = ftsQuery(q, { type, network, facilitator: facHost ? facilitatorTag(facHost) : null });
 
   let rows;
@@ -329,22 +341,7 @@ export async function getProvider(request, env, { host }) {
     loadReliability(env),
   ]);
   // Reliability from this provider's probed endpoints (fresher than the hourly roll-up).
-  const views = health.map(healthView).filter((v) => v.status !== 'unchecked');
-  const probes = views.reduce((s, v) => s + v.history.length, 0);
-  const reliability = views.length
-    ? {
-        endpoints_checked: views.length,
-        uptime_pct: probes ? Math.round(views.reduce((s, v) => s + (v.uptime_pct * v.history.length) / 100, 0) / probes * 100) : null,
-        up: views.filter((v) => v.status === 'up').length,
-        down: views.filter((v) => v.status === 'down').length,
-        price_changed: views.filter((v) => v.status === 'price_changed').length,
-        no_paywall: views.filter((v) => v.status === 'no_paywall').length,
-        latency_ms: (() => {
-          const ms = views.map((v) => v.latency_ms).filter((x) => x != null).sort((a, b) => a - b);
-          return ms.length ? ms[ms.length >> 1] : null;
-        })(),
-      }
-    : rel?.[h] || null;
+  const reliability = reliabilityOf(health) || rel?.hosts?.[h] || null;
 
   // Where it competes: its best offer against the pick in each cluster.
   const keys = clusterKeys.map((r) => r.cluster);
@@ -393,6 +390,7 @@ export async function arbitrage(request, env) {
   const limit = intIn(sp.get('limit'), 20, 1, 50);
   const offset = intIn(sp.get('offset'), 0, 0, 10_000);
   const q = (sp.get('q') || '').slice(0, 80);
+  const network = networkParam(sp);
   const conds = ['kind = ?', 'providers >= ?', 'spread_pct >= ?'];
   const args = [kind, minProviders, minSpread];
   if (type) {
@@ -413,10 +411,10 @@ export async function arbitrage(request, env) {
   return json({
     as_of: now(),
     source: sourceView(meta),
-    query: { q, kind, type, min_providers: minProviders, min_spread: minSpread, sort },
+    query: { q, kind, type, network, min_providers: minProviders, min_spread: minSpread, sort },
     total: count?.n ?? 0,
     overpaid_30d: usd(count?.overpaid ?? 0),
-    opportunities: rows.map((r) => clusterView(r, hmap, { offers: 'top' })),
+    opportunities: rows.map((r) => clusterView(r, hmap, { offers: 'top', network })),
     next_offset: offset + limit < (count?.n ?? 0) ? offset + limit : null,
     note: 'A spread is a deal only if both listings deliver the same thing. Offers whose descriptions disagree with the rest are marked mismatch and left out of the verdict; endpoints a probe saw down, unpaywalled or repriced are marked broken.',
   }, 200, CACHE);
@@ -427,14 +425,16 @@ export async function getArbitrage(request, env, { key }) {
   const r = await one(env.DB, 'SELECT * FROM x402_clusters WHERE key = ?', clusterKey(key));
   if (!r) throw notFound('No such opportunity. List them with /api/v1/bazaar/arbitrage.');
   const offers = parseJsonCol(r.offers, []);
-  const view = clusterView(r, await healthFor(env, offers.map((o) => o.uid)));
-  return json({ as_of: now(), ...view }, 200, CACHE);
+  const network = networkParam(new URL(request.url).searchParams);
+  const view = clusterView(r, await healthFor(env, offers.map((o) => o.uid)), { network });
+  return json({ as_of: now(), ...(network ? { network } : {}), ...view }, 200, CACHE);
 }
 
 /** GET /api/v1/bazaar/best?q=: the cheapest working provider for a capability, in one call. */
 export async function best(request, env) {
   const sp = new URL(request.url).searchParams;
   const q = (sp.get('q') || '').slice(0, 160);
+  const network = networkParam(sp);
   const ws = [...new Set(words(q))].slice(0, 6);
   if (!ws.length) throw bad('q must describe a capability, e.g. "web search" or "verify email".');
   // Candidate clusters: any that share a word; scored on the capability's own name first.
@@ -455,10 +455,10 @@ export async function best(request, env) {
     .sort((a, b) => b.score - a.score)
     .slice(0, 3);
   const hmap = await healthFor(env, scored.flatMap((s) => parseJsonCol(s.r.offers, []).map((o) => o.uid)));
-  const answers = scored.map(({ r }) => clusterView(r, hmap, { offers: 'top' }));
+  const answers = scored.map(({ r }) => clusterView(r, hmap, { offers: 'top', network })).filter((a) => a.verdict.pay);
   let listings = [];
   if (!answers.length) {
-    const match = ftsQuery(q);
+    const match = ftsQuery(q, { network });
     const found = match
       ? await all(
           env.DB,
@@ -472,6 +472,7 @@ export async function best(request, env) {
   return json({
     as_of: now(),
     query: q,
+    ...(network ? { network } : {}),
     answers,
     listings,
     note: answers.length
@@ -482,20 +483,22 @@ export async function best(request, env) {
 
 /** GET /api/v1/bazaar: what is indexed, from where, and the headline numbers. */
 export async function overview(request, env) {
-  const [meta, rel, probed] = await Promise.all([
-    loadMeta(env),
-    loadReliability(env),
-    one(env.DB, "SELECT COUNT(*) AS endpoints, SUM(CASE WHEN checks > 0 THEN 1 ELSE 0 END) AS checked, SUM(CASE WHEN history LIKE '%o' OR history LIKE '%u' THEN 1 ELSE 0 END) AS up FROM x402_health"),
-  ]);
+  // Both from single rows: the hourly roll-up and the snapshot facts. No table scans per request.
+  const [meta, rel] = await Promise.all([loadMeta(env), loadReliability(env)]);
+  const t = rel?.totals;
   const o = new URL(request.url).origin;
   return json({
     as_of: now(),
     source: sourceView(meta),
     reliability: {
-      endpoints_watched: probed?.endpoints ?? 0,
-      endpoints_checked: probed?.checked ?? 0,
-      answering_402_now: probed?.up ?? 0,
-      providers_with_data: rel ? Object.keys(rel).filter((k) => k !== 'updated_at').length : 0,
+      endpoints_watched: t?.endpoints_watched ?? meta?.watched ?? 0,
+      endpoints_checked: t?.endpoints_checked ?? 0,
+      up_now: t?.up ?? 0,
+      down_now: (t?.down ?? 0) + (t?.gone ?? 0),
+      price_changed_now: t?.price_changed ?? 0,
+      uptime_pct: t?.uptime_pct ?? null,
+      providers_checked: t?.providers_checked ?? 0,
+      rolled_up_at: rel?.updated_at ?? null,
     },
     links: {
       search: `${o}/api/v1/bazaar/search?q=`,

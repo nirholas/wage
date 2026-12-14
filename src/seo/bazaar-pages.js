@@ -23,7 +23,8 @@ function healthChip(h) {
 }
 
 const VERDICT_CHIP = { pay: 'chip ok', fair: 'chip', avoid: 'chip warn', broken: 'chip warn', mismatch: 'chip' };
-const verdictChip = (v) => `<span class="${VERDICT_CHIP[v] || 'chip'}">${esc(v === 'mismatch' ? 'different product?' : v)}</span>`;
+const VERDICT_LABEL = { mismatch: 'different product?', other_network: 'other network' };
+const verdictChip = (v) => `<span class="${VERDICT_CHIP[v] || 'chip'}">${esc(VERDICT_LABEL[v] || v)}</span>`;
 
 function pager(path, params, next, offset, limit) {
   const qs = (o) => {
@@ -37,6 +38,8 @@ function pager(path, params, next, offset, limit) {
   const nxt = next != null ? `<a href="${esc(qs(next))}">Next →</a>` : '';
   return prev || nxt ? `<p class="row spread small">${prev}<span></span>${nxt}</p>` : '';
 }
+
+const NETWORK_OPTIONS = [['', 'Any network'], ['base', 'Base'], ['solana', 'Solana'], ['polygon', 'Polygon'], ['arbitrum', 'Arbitrum'], ['avalanche', 'Avalanche'], ['bsc', 'BNB Chain']];
 
 function select(name, value, options) {
   return `<select name="${name}" aria-label="${name}">${options.map(([v, label]) => `<option value="${esc(v)}"${v === (value || '') ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
@@ -112,7 +115,7 @@ ${t ? `<dl class="facts"><dt>Listings</dt><dd>${n(t.listings)} (${n(t.mcp)} MCP 
 <form class="filters" method="get" action="/bazaar" role="search">
   <input type="search" name="q" value="${esc(params.q || '')}" placeholder="What should the API do? e.g. web search, verify email" aria-label="Search" class="grow">
   ${select('type', params.type, [['', 'HTTP and MCP'], ['http', 'HTTP APIs'], ['mcp', 'MCP tools']])}
-  ${select('network', params.network, [['', 'Any network'], ['base', 'Base'], ['solana', 'Solana'], ['polygon', 'Polygon'], ['arbitrum', 'Arbitrum'], ['avalanche', 'Avalanche'], ['bsc', 'BNB Chain']])}
+  ${select('network', params.network, NETWORK_OPTIONS)}
   ${select('facilitator', params.facilitator, facOptions)}
   ${select('sort', params.sort, [['', params.q ? 'Best match' : 'Most used'], ['price', 'Cheapest'], ['calls', 'Most used']])}
   <input type="text" name="max_price" value="${esc(params.max_price || '')}" placeholder="Max $ per call" aria-label="Max price per call" size="10">
@@ -259,7 +262,7 @@ ${p.competes.length ? `## Where it competes\n\n${p.competes.map((c) => `- ${c.ca
     async arbitrage({ o, api, dispatch, url }) {
       const sp = url.searchParams;
       const params = {};
-      for (const k of ['q', 'sort', 'kind', 'type', 'min_providers']) if (sp.get(k)) params[k] = sp.get(k).slice(0, 80);
+      for (const k of ['q', 'sort', 'kind', 'type', 'min_providers', 'network']) if (sp.get(k)) params[k] = sp.get(k).slice(0, 80);
       const offset = Math.max(0, Number.parseInt(sp.get('offset') || '0', 10) || 0);
       const limit = 25;
       const d = await apiGet(dispatch, api, `/api/v1/bazaar/arbitrage?${new URLSearchParams({ ...params, limit: String(limit), offset: String(offset) })}`).catch(() => null);
@@ -274,6 +277,7 @@ ${d ? `<dl class="facts"><dt>${venue ? 'Endpoints priced differently by facilita
 <form class="filters" method="get" action="/arbitrage" role="search">
   <input type="search" name="q" value="${esc(params.q || '')}" placeholder="Capability, e.g. weather" aria-label="Search capabilities" class="grow">
   ${select('kind', params.kind, [['', 'Across providers'], ['venue', 'Across facilitators (same endpoint)']])}
+  ${select('network', params.network, NETWORK_OPTIONS)}
   ${select('sort', params.sort, [['', 'Most overpaid'], ['spread', 'Widest spread'], ['providers', 'Most providers'], ['calls', 'Most used'], ['saving', 'Biggest saving vs median']])}
   <button class="btn" type="submit">Filter</button>
 </form>
@@ -301,8 +305,9 @@ A spread is a deal only if both listings deliver the same thing: offers whose de
       };
     },
 
-    async arbitrageOne({ o, api, dispatch, param }) {
-      const c = await apiGet(dispatch, api, `/api/v1/bazaar/arbitrage/${enc(param)}`);
+    async arbitrageOne({ o, api, dispatch, param, url }) {
+      const network = (url?.searchParams.get('network') || '').toLowerCase().replace(/[^a-z0-9:-]/g, '').slice(0, 40);
+      const c = await apiGet(dispatch, api, `/api/v1/bazaar/arbitrage/${enc(param)}${network ? `?network=${enc(network)}` : ''}`);
       if (!c) return null;
       const v = c.verdict;
       const venue = c.kind === 'venue';
@@ -314,7 +319,8 @@ A spread is a deal only if both listings deliver the same thing: offers whose de
 ${v.pay ? `<p class="mono small"><a href="${esc(v.pay.resource)}" rel="nofollow noopener" target="_blank">${esc(v.pay.resource)}</a></p>` : ''}
 <dl class="facts"><dt>${venue ? 'Facilitators quoting it' : 'Providers'}</dt><dd>${esc(venue ? c.comparable : c.providers)}</dd><dt>Cheapest / median / priciest</dt><dd>${esc($(c.price_min))} / ${esc($(c.price_median))} / ${esc($(c.price_max))}</dd>${v.pay ? `<dt>Spread from the pick</dt><dd>${esc(v.real_spread_pct)}%</dd><dt>Saving vs median</dt><dd>${esc(v.saving_vs_median_pct)}%</dd>` : ''}${venue ? '' : `<dt>Paid above the best offer (30 d)</dt><dd>${esc($(c.overpaid_30d))}</dd>`}<dt>Calls (30 d)</dt><dd>${esc(n(c.calls_30d))}</dd></dl></div>
 <h2>Every offer, cheapest first</h2>
-<table><tr><th>${venue ? 'Facilitator' : 'Provider'}</th><th>Price</th><th>Verdict</th><th>Status</th><th>Match</th><th>Calls (30 d)</th></tr>${c.offers.map((x) => `<tr><td>${venue ? esc(x.facilitators.map((f) => f.name).join(', ')) : `<a href="/providers/${esc(x.host)}">${esc(x.host)}</a>`}<div class="mono small muted"><a href="${esc(x.resource)}" rel="nofollow noopener" target="_blank">${esc(clip(x.resource, 80))}</a></div></td><td class="price">${esc($(x.price))}</td><td>${verdictChip(x.verdict)}</td><td>${healthChip(x.health)}</td><td class="small">${esc(String(x.match).replace('_', ' '))}</td><td>${esc(n(x.calls_30d))}</td></tr>`).join('')}</table>
+<p class="row small">Paying on: ${NETWORK_OPTIONS.map(([k, label]) => (k === network ? `<b>${esc(label)}</b>` : `<a href="/arbitrage/${esc(c.slug)}${k ? `?network=${esc(k)}` : ''}">${esc(label)}</a>`)).join(' · ')}</p>
+<table><tr><th>${venue ? 'Facilitator' : 'Provider'}</th><th>Price</th><th>Verdict</th><th>Status</th><th>Match</th><th>Pays on</th><th>Calls (30 d)</th></tr>${c.offers.map((x) => `<tr><td>${venue ? esc(x.facilitators.map((f) => f.name).join(', ')) : `<a href="/providers/${esc(x.host)}">${esc(x.host)}</a>`}<div class="mono small muted"><a href="${esc(x.resource)}" rel="nofollow noopener" target="_blank">${esc(clip(x.resource, 80))}</a></div></td><td class="price">${esc($(x.price))}</td><td>${verdictChip(x.verdict)}</td><td>${healthChip(x.health)}</td><td class="small">${esc(String(x.match).replace('_', ' '))}</td><td class="small">${esc((x.networks || [x.network]).filter(Boolean).slice(0, 4).join(', '))}${(x.networks || []).length > 4 ? ' …' : ''}</td><td>${esc(n(x.calls_30d))}</td></tr>`).join('')}</table>
 ${c.untrusted.description ? `<h2>What it does</h2>${PROVIDER_NOTE}<div class="prose untrusted">${esc(c.untrusted.description)}</div>` : ''}
 <p class="small muted"><b>Match</b>: how well an offer's description agrees with the rest (strong, partial, name only; "different product?" offers are left out). <b>Status</b>: the last unpaid probe (up = answered 402 at the listed price). <a href="/api/v1/bazaar/arbitrage/${esc(c.slug)}">JSON</a></p>`;
       const md = `# ${c.capability} (x402 ${venue ? 'venue gap' : 'arbitrage'})
@@ -334,7 +340,7 @@ ${quote(c.untrusted.description || '(none)')}
         description,
         html,
         md,
-        noindex: venue || c.providers < 3,
+        noindex: venue || c.providers < 3 || !!network,
         jsonld: [
           ...siteGraph(o),
           breadcrumbs(o, [['Bazaar', '/bazaar'], ['Arbitrage', '/arbitrage'], [c.capability, `/arbitrage/${c.slug}`]]),

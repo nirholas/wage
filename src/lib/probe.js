@@ -6,6 +6,7 @@
 // endpoint in x402_health, which the Bazaar turns into uptime, latency and price-drift signals.
 
 import { usdcPrice } from './capability.js';
+import { reliabilityOf } from './bazaar.js';
 import { now } from './ids.js';
 import { all, run } from './db.js';
 
@@ -128,15 +129,25 @@ function hashInt(s) {
   return h >>> 0;
 }
 
-/** Probe up to `limit` due endpoints and record the results. Returns a small report for the cron log. */
+/**
+ * Probe up to `limit` due endpoints and record the results. At most one request per host per run,
+ * so a provider with hundreds of listings is never hit in parallel. Returns a report for the cron log.
+ */
 export async function probeDue(env, { limit = 4, fetchImpl = fetch } = {}) {
   if (limit <= 0) return { probed: 0 };
   const t = now();
-  const due = await all(
+  const candidates = await all(
     env.DB,
     'SELECT uid, host, resource, method, listed_price, priority, checks, history, ms_avg, last_ok_at FROM x402_health WHERE next_check_at <= ? ORDER BY next_check_at LIMIT ?',
-    t, limit,
+    t, limit * 5,
   );
+  const hosts = new Set();
+  const due = [];
+  for (const row of candidates) {
+    if (due.length >= limit || hosts.has(row.host)) continue;
+    hosts.add(row.host);
+    due.push(row);
+  }
   if (!due.length) return { probed: 0 };
   const results = await Promise.all(due.map((row) => probe(row, { fetchImpl }).catch((e) => ({ outcome: 'x', code: null, ms: null, price: null, error: String(e?.message || e) }))));
   const stmts = due.map((row, i) => {
@@ -155,40 +166,29 @@ export async function probeDue(env, { limit = 4, fetchImpl = fetch } = {}) {
   return report;
 }
 
-/** Hourly: per-host reliability from x402_health, stored as one row for the provider list. */
+/**
+ * Hourly: reliability per provider and for the whole watch list, from x402_health, stored as one
+ * row ({hosts: {host: reliability}, totals}) so list pages and the overview never scan the table.
+ */
 export async function rollupReliability(env) {
   const rows = await all(env.DB, 'SELECT host, history, ms_avg FROM x402_health');
-  const hosts = {};
+  const byHost = new Map();
   for (const r of rows) {
-    const h = (hosts[r.host] ||= { endpoints: 0, checked: 0, probes: 0, paywalled: 0, down: 0, drift: 0, ms: [] });
-    h.endpoints++;
-    const hist = String(r.history || '');
-    if (!hist) continue;
-    h.checked++;
-    h.probes += hist.length;
-    for (const c of hist) if (c === 'o' || c === 'd' || c === 'u') h.paywalled++;
-    const last = hist.slice(-1);
-    if (last === 'x' || last === 'g') h.down++;
-    if (last === 'd') h.drift++;
-    if (r.ms_avg != null) h.ms.push(r.ms_avg);
+    if (!byHost.has(r.host)) byHost.set(r.host, []);
+    byHost.get(r.host).push(r);
   }
-  const out = {};
-  for (const [host, h] of Object.entries(hosts)) {
-    if (!h.checked) continue;
-    const ms = h.ms.sort((a, b) => a - b);
-    out[host] = {
-      endpoints_checked: h.checked,
-      uptime_pct: h.probes ? Math.round((h.paywalled / h.probes) * 100) : null,
-      down: h.down,
-      price_changed: h.drift,
-      latency_ms: ms.length ? ms[ms.length >> 1] : null,
-    };
+  const hosts = {};
+  for (const [host, list] of byHost) {
+    const rel = reliabilityOf(list);
+    if (rel) hosts[host] = rel;
   }
+  const all_ = reliabilityOf(rows);
+  const totals = { endpoints_watched: rows.length, providers_watched: byHost.size, providers_checked: Object.keys(hosts).length, ...(all_ || { endpoints_checked: 0 }) };
   const t = now();
   await run(
     env.DB,
     "INSERT INTO intel_kv (name, version, value, updated_at) VALUES ('bazaar_reliability', ?, ?, ?) ON CONFLICT (name) DO UPDATE SET version = excluded.version, value = excluded.value, updated_at = excluded.updated_at",
-    t, JSON.stringify(out), t,
+    t, JSON.stringify({ hosts, totals }), t,
   );
-  return { hosts: Object.keys(out).length };
+  return { hosts: Object.keys(hosts).length, checked: totals.endpoints_checked };
 }

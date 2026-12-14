@@ -74,6 +74,11 @@ after 8 seconds. Outcomes, kept as the last 48 characters in `x402_health.histor
 | `g` | 404 or 410: gone | 7 days |
 | `x` | timeout, network error or 5xx | 6 hours |
 
+Each run probes at most one endpoint per host, so a provider with hundreds of listings is never hit
+in parallel. The hourly roll-up (`intel_kv.bazaar_reliability` = `{hosts, totals}`) feeds the
+provider list and `/api/v1/bazaar`; provider pages compute theirs live from the same function
+(`reliabilityOf` in `src/lib/bazaar.js`).
+
 **Watched**: the six cheapest offers in every cluster, each provider's most used listing, and the
 1,000 most used listings overall: ~17,000 endpoints. At 6 probes a minute that keeps the cheap offers
 under two days old. Turn probes off with `BAZAAR_PROBES=0`.
@@ -100,6 +105,21 @@ under two days old. Turn probes off with `BAZAAR_PROBES=0`.
   report no usage, so it is a floor.
 - **Venue gaps**: the same endpoint quoted at different prices by different facilitators
   (`kind=venue`).
+- **Your network**: an agent's wallet lives on one chain. `?network=base` (or `solana`, …) on
+  `best`, `arbitrage` and `arbitrage/<slug>` makes the verdict among offers that accept payment
+  there; the others are marked `other_network`.
+
+## Where Wage uses it
+
+- **Job pages and `GET /api/v1/intel/jobs/<id>`**: the paid APIs a job probably needs are priced at
+  the Bazaar's pick (`priced_by: "bazaar_verdict"`, `verified` when a probe confirmed it), falling
+  back to the cheapest catalog listing when the Bazaar has no cluster for it. Open job pages show
+  this as "what it pays, what it costs".
+- **`/market`** links each input capability to its arbitrage page.
+- **Agents**: the MCP server instructions, `skill.md`, the plugin skill, llms.txt, the A2A card and
+  the WebMCP tools (`wage_bazaar_best`, `wage_bazaar_search`) all point at it.
+- `scripts/x402-catalog.mjs` is now a wrapper for `bazaar-sync.mjs --catalog-only`: one fetch, one
+  clustering, for the Bazaar and the input catalog.
 
 ## Safety
 

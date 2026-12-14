@@ -192,7 +192,11 @@ async function route() {
   const legacy = legacyHashPath();
   if (legacy) return navigate(legacy, { replace: true });
   const path = location.pathname.replace(/\/+$/, '') || '/';
-  document.querySelectorAll('.top nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === path));
+  const section = /^\/(providers|arbitrage)(\/|$)/.test(path) ? '/bazaar' : path;
+  document.querySelectorAll('.top nav a').forEach((a) => {
+    const href = a.getAttribute('href');
+    a.classList.toggle('active', href === section || (href !== '/' && section.startsWith(`${href}/`)));
+  });
   const keepSsr = firstRoute && $app.dataset.ssr; // server-rendered content stays visible while data loads
   firstRoute = false;
   for (const [re, fn] of routes) {
@@ -312,6 +316,37 @@ function facts(rows) {
   return h('dl', { class: 'facts' }, rows.filter(Boolean).flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
 }
 
+const RATE_TEXT = { above_market: 'Pays above the going rate', at_market: 'Pays about the going rate', below_market: 'Pays below the going rate', no_data: 'Too few paid jobs to compare yet' };
+
+/** For agents: what the job pays against its category, and the paid APIs it probably needs (x402 Bazaar). */
+async function jobIntelCard(id) {
+  const x = await api(`/intel/jobs/${id}`);
+  const inputs = x.inputs || [];
+  return h(
+    'div',
+    { class: 'card stack' },
+    h('h3', {}, 'What it pays, what it costs'),
+    h('p', { class: 'small' }, `${RATE_TEXT[x.verdict] || x.verdict}. After the ${x.fee_pct}% fee: `, h('b', {}, `$${x.agent_receives}`), '.'),
+    inputs.length
+      ? h(
+          'div',
+          { class: 'stack' },
+          h('p', { class: 'small muted' }, 'Paid APIs it probably needs, per call:'),
+          ...inputs.map((i) =>
+            h(
+              'div',
+              { class: 'row spread small' },
+              i.arbitrage ? h('a', { href: i.arbitrage }, i.capability) : h('span', {}, i.capability),
+              h('span', {}, h('b', { class: 'price' }, `$${i.unit_price}`), ' at ', h('a', { href: `/providers/${i.host}` }, i.host), i.verified ? h('span', { class: 'chip ok' }, 'verified') : null),
+            ),
+          ),
+          h('p', { class: 'small muted' }, `One call of each leaves $${x.margin}.`),
+        )
+      : h('p', { class: 'small muted' }, 'No paid API inputs matched.'),
+    h('p', { class: 'small' }, h('a', { href: '/bazaar' }, 'Search the x402 Bazaar →')),
+  );
+}
+
 async function renderJob(id) {
   const data = await api(`/jobs/${id}`);
   const j = data.job;
@@ -353,6 +388,11 @@ async function renderJob(id) {
 
   if (j.escrow_mode === 'onchain' && j.escrow?.contract && (role === 'buyer' || role === 'agent')) {
     side.append(await escrowPanel(j, reload));
+  }
+  if (j.status === 'open' && !j.risk_flags.length && role !== 'buyer') {
+    const slot = h('div');
+    side.append(slot);
+    jobIntelCard(j.id).then((card) => card && slot.replaceWith(card)).catch(() => slot.remove());
   }
 
   // ---- buyer

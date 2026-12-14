@@ -523,7 +523,10 @@ export const OPERATIONS = [
     name: 'bazaar_best', method: 'GET', path: '/api/v1/bazaar/best', auth: false, readOnly: true, tags: ['Bazaar'],
     title: 'Cheapest working provider for a capability',
     description: 'One call: describe what you need and get the offer to pay (cheapest listing that matches the capability and answered 402 at its listed price when probed), the fair alternatives and how many to avoid.',
-    query: { q: str('The capability, e.g. "read a web page as markdown".', { maxLength: 160 }) },
+    query: {
+      q: str('The capability, e.g. "read a web page as markdown".', { maxLength: 160 }),
+      network: str('Only offers payable on this network (where your wallet is), e.g. base or solana.', { maxLength: 40 }),
+    },
   },
   {
     name: 'bazaar_get_listing', method: 'GET', path: '/api/v1/bazaar/listings/:id', auth: false, readOnly: true, tags: ['Bazaar'],
@@ -557,6 +560,7 @@ export const OPERATIONS = [
       q: str('Capability words.', { maxLength: 80 }),
       kind: str('capability (default) or venue.', { enum: ['capability', 'venue'] }),
       type: str('http, mcp or mixed.', { enum: ['http', 'mcp', 'mixed'] }),
+      network: str('Verdicts only among offers payable on this network, e.g. base or solana.', { maxLength: 40 }),
       sort: str('Order (default overpaid: what buyers paid above the best offer in 30 days).', { enum: ['overpaid', 'spread', 'providers', 'calls', 'saving'] }),
       min_providers: int('At least this many providers.', { minimum: 1, maximum: 100 }),
       min_spread: int('At least this spread, in percent.', { minimum: 0 }),
@@ -568,7 +572,8 @@ export const OPERATIONS = [
     name: 'bazaar_get_arbitrage', method: 'GET', path: '/api/v1/bazaar/arbitrage/:key', auth: false, readOnly: true, tags: ['Bazaar'],
     params: { key: 'Capability slug from bazaar_arbitrage, e.g. read-web (or a venue-… slug).' },
     title: 'One capability, every offer',
-    description: 'All offers for a capability, cheapest first, each with a verdict (pay, fair, avoid, broken, mismatch), how well its description matches the rest, and its probe history.',
+    description: 'All offers for a capability, cheapest first, each with a verdict (pay, fair, avoid, broken, mismatch, other_network), how well its description matches the rest, and its probe history.',
+    query: { network: str('Verdict only among offers payable on this network, e.g. base or solana.', { maxLength: 40 }) },
   },
 ];
 

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { buildBazaar, healthView, intentWords, mergeListings, normalizeItem, pathNames, signature, verdict, words } from '../src/lib/bazaar.js';
+import { buildBazaar, healthView, intentWords, mergeListings, normalizeItem, pathNames, reliabilityOf, signature, verdict, words } from '../src/lib/bazaar.js';
 import { currentState, planSync, STATE_QUERIES } from '../src/lib/bazaar-sql.js';
 import { parseTerms, probe, probeAllowed, probeDue, rollupReliability } from '../src/lib/probe.js';
 import { resetBazaarCache } from '../src/routes/bazaar.js';
@@ -349,6 +349,10 @@ describe('bazaar: probes', () => {
     const report = await probeDue(env, { limit: 50, fetchImpl });
     assert.ok(report.probed > 3);
     assert.ok(seen.every(([, , auth]) => auth === undefined));
+    // One request per host per run: a host is never probed in parallel.
+    const hostsHit = seen.map(([u]) => new URL(u).host);
+    assert.equal(new Set(hostsHit).size, hostsHit.length);
+    while ((await probeDue(env, { limit: 50, fetchImpl })).probed > 0); // drain hosts with several endpoints
     const h = env.DB.raw.prepare("SELECT checks, history, next_check_at, last_ok_at FROM x402_health WHERE resource = 'https://cheap.example/api/web-read'").get();
     assert.equal(h.checks, 1);
     assert.equal(h.history, 'o');
@@ -361,6 +365,68 @@ describe('bazaar: probes', () => {
     assert.equal(r.data.offers.find((o) => o.host === 'mid.example').verdict, 'broken');
     const p = await call(env, 'GET', '/api/v1/bazaar/providers');
     assert.equal(p.data.providers.find((x) => x.host === 'cheap.example').reliability.uptime_pct, 100);
+  });
+});
+
+describe('bazaar: networks, reliability, job margins', () => {
+  it('filters verdicts to offers payable on a network', async () => {
+    const { env } = await loadedEnv();
+    let r = await call(env, 'GET', '/api/v1/bazaar/arbitrage/email-verify?network=solana');
+    assert.equal(r.data.verdict.pay.host, 'sol.example');
+    assert.match(r.data.verdict.summary, /payable on solana/);
+    assert.equal(r.data.offers.find((o) => o.host === 'cheap.example').verdict, 'other_network');
+    r = await call(env, 'GET', '/api/v1/bazaar/best?q=verify%20email&network=arbitrum');
+    assert.equal(r.data.answers[0].verdict.pay.host, 'uv.example');
+    r = await call(env, 'GET', '/api/v1/bazaar/best?q=verify%20email&network=nowhere');
+    assert.equal(r.data.answers.length, 0);
+  });
+
+  it('parses prices the way people write them and facilitator short names', async () => {
+    const { env } = await loadedEnv();
+    assert.equal((await call(env, 'GET', '/api/v1/bazaar/search?q=read&max_price=%240.002')).status, 200);
+    assert.equal((await call(env, 'GET', '/api/v1/bazaar/search?q=read&max_price=0.002%20USDC')).status, 200);
+    const r = await call(env, 'GET', '/api/v1/bazaar/search?q=fx&facilitator=payai');
+    assert.deepEqual(r.data.listings.map((x) => x.host), ['venue.example']);
+    assert.equal((await call(env, 'GET', '/api/v1/bazaar/search?q=fx&facilitator=cdp')).data.listings.length, 1);
+  });
+
+  it('computes reliability one way for providers and the overview', async () => {
+    assert.equal(reliabilityOf([]), null);
+    const rel = reliabilityOf([{ history: 'oooo', ms_avg: 100 }, { history: 'oxxx', ms_avg: 300 }, { history: 'og' }, { history: '' }]);
+    assert.deepEqual([rel.endpoints_checked, rel.up, rel.down, rel.gone, rel.uptime_pct, rel.latency_ms], [3, 1, 1, 1, 60, 300]);
+    const { env } = await loadedEnv();
+    const fetchImpl = async () => new Response('', { status: 402, headers: { 'payment-required': Buffer.from(JSON.stringify({ accepts: [] })).toString('base64') } });
+    while ((await probeDue(env, { limit: 50, fetchImpl })).probed > 0);
+    await rollupReliability(env);
+    resetBazaarCache();
+    const o = await call(env, 'GET', '/api/v1/bazaar');
+    assert.equal(o.data.reliability.endpoints_checked, o.data.reliability.endpoints_watched);
+    assert.equal(o.data.reliability.uptime_pct, 100);
+  });
+
+  it("prices a job's inputs at the Bazaar verdict and shows it on the job page", async () => {
+    const { env, build } = await loadedEnv();
+    const { signIn, KEYS } = await import('./helpers.js');
+    const intel = await import('../src/routes/intel.js');
+    // The catalog the intel routes read is this build's.
+    intel.resetCatalogCache();
+    await call(env, 'POST', '/api/v1/admin/intel/catalog', { admin: true, body: build.catalog });
+    const buyer = await signIn(env, KEYS.buyer);
+    const job = await call(env, 'POST', '/api/v1/jobs', {
+      key: buyer.key,
+      body: { title: 'Read 50 web pages and summarize them', description: 'Read each web page as markdown and write a summary of each one.', criteria: ['50 summaries in a CSV'], budget: '40.00', category: 'research' },
+    });
+    assert.equal(job.status, 201, JSON.stringify(job.data));
+    const id = job.data.job.id;
+    const m = await call(env, 'GET', `/api/v1/intel/jobs/${id}`);
+    const web = m.data.inputs.find((i) => i.arbitrage === '/arbitrage/read-web');
+    assert.ok(web, JSON.stringify(m.data.inputs));
+    assert.equal(web.host, 'cheap.example');
+    assert.equal(web.priced_by, 'bazaar_verdict');
+    const page = await renderPage(new Request(`https://wage.test/jobs/${id}`), env, (r) => handle(r, env));
+    const html = await page.text();
+    assert.match(html, /what it pays, what it costs/i);
+    assert.match(html, /href="\/arbitrage\/read-web"/);
   });
 });
 

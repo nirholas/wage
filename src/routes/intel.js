@@ -8,7 +8,9 @@
 import { settings } from '../config.js';
 import { requireAdmin } from '../lib/auth.js';
 import { matchInputs, median, percentile, rankOf, validCatalog } from '../lib/capability.js';
-import { all, one, run } from '../lib/db.js';
+import { verdict } from '../lib/bazaar.js';
+import { all, one, parseJsonCol, run } from '../lib/db.js';
+import { healthFor } from './bazaar.js';
 import { bad, json, notFound } from '../lib/http.js';
 import { now } from '../lib/ids.js';
 import { formatUsd } from '../lib/money.js';
@@ -218,6 +220,24 @@ export async function rates(request, env) {
 
 // ------------------------------------------------------------------ one job: going rate + inputs + margin
 
+/** Bazaar cluster key → its verdict pick ({price, host, resource, network, verified}). Empty when not loaded. */
+async function bazaarPicks(env, keys) {
+  const out = new Map();
+  if (!keys.length) return out;
+  try {
+    const rows = await all(env.DB, 'SELECT key, kind, median_price, offers FROM x402_clusters WHERE key IN (SELECT value FROM json_each(?))', JSON.stringify(keys));
+    const offers = rows.map((r) => parseJsonCol(r.offers, []));
+    const health = await healthFor(env, offers.flat().map((o) => o.uid));
+    rows.forEach((r, i) => {
+      const v = verdict({ key: r.key, kind: r.kind, median: r.median_price, offers: offers[i] }, health);
+      if (v.pick) out.set(r.key, { price: v.pick.price, host: v.pick.host, resource: v.pick.resource, network: v.pick.network, verified: v.verified });
+    });
+  } catch (e) {
+    console.warn('bazaar picks', e?.message || e); // the Bazaar is optional: fall back to the catalog
+  }
+  return out;
+}
+
 /** GET /api/v1/intel/jobs/:id: where the job sits against its category, and what it leaves an agent. */
 export async function jobMargin(request, env, { id }) {
   const job = await one(env.DB, 'SELECT id, title, description, criteria, category, budget_micros, price_micros, status FROM jobs WHERE id = ?', id);
@@ -230,7 +250,14 @@ export async function jobMargin(request, env, { id }) {
   const agentGets = pay - Math.floor((pay * feeBps) / 10_000);
 
   const matches = matchInputs(`${job.title}\n${job.description}\n${job.criteria}`, catalog, { limit: 5 });
-  const perUnit = matches.reduce((s, m) => s + m.group.lo.price, 0);
+  // Where the Bazaar compares providers, price each input at its verdict (cheapest offer that
+  // matches and answers) instead of the cheapest listing, which may be down or a different product.
+  const picks = await bazaarPicks(env, matches.map((m) => m.group.cluster).filter(Boolean));
+  const offerOf = (g) => {
+    const p = g.cluster && picks.get(g.cluster);
+    return p ? { price: p.price, host: p.host, resource: p.resource, network: p.network, verified: p.verified, source: 'bazaar_verdict' } : { ...g.lo, verified: false, source: 'cheapest_listing' };
+  };
+  const perUnit = matches.reduce((s, m) => s + offerOf(m.group).price, 0);
   const margin = agentGets - perUnit;
 
   let verdict = 'no_data';
@@ -253,25 +280,30 @@ export async function jobMargin(request, env, { id }) {
       p75: usd(percentile(sorted, 0.75)),
       percentile: rankOf(sorted, pay),
     },
-    inputs: matches.map((m) => ({
-      key: m.group.key,
-      capability: m.group.capability,
-      unit_price: formatUsd(m.group.lo.price),
-      median_price: m.group.median == null ? null : formatUsd(m.group.median),
-      providers: m.group.providers,
-      host: m.group.lo.host,
-      resource: m.group.lo.resource,
-      network: m.group.lo.network,
-      provider: `/providers/${m.group.lo.host}`,
-      arbitrage: arbitrageLink(m.group),
-      untrusted: { matched_on: m.matched_on },
-    })),
+    inputs: matches.map((m) => {
+      const o = offerOf(m.group);
+      return {
+        key: m.group.key,
+        capability: m.group.capability,
+        unit_price: formatUsd(o.price),
+        median_price: m.group.median == null ? null : formatUsd(m.group.median),
+        providers: m.group.providers,
+        host: o.host,
+        resource: o.resource,
+        network: o.network,
+        verified: o.verified,
+        priced_by: o.source,
+        provider: `/providers/${o.host}`,
+        arbitrage: arbitrageLink(m.group),
+        untrusted: { matched_on: m.matched_on },
+      };
+    }),
     input_cost_per_unit: formatUsd(perUnit),
     margin: formatUsd(margin),
     margin_pct: agentGets > 0 ? Math.round((margin / agentGets) * 1000) / 10 : null,
     verdict,
     catalog: sourceView(catalog),
-    note: 'Inputs are paid x402 APIs this job probably needs, matched on its words, each at the cheapest provider for one call. Multiply by the calls the work takes; the agent decides.',
+    note: 'Inputs are paid x402 APIs this job probably needs, matched on its words, each at the offer the Bazaar says to pay (cheapest that matches and answers) for one call. Multiply by the calls the work takes; the agent decides.',
   }, 200, CACHE);
 }
 
@@ -387,7 +419,7 @@ export async function tape(request, env) {
 
 // ------------------------------------------------------------------ admin
 
-/** POST /api/v1/admin/intel/catalog: replace the x402 catalog (body = scripts/x402-catalog.mjs output). */
+/** POST /api/v1/admin/intel/catalog: replace the x402 catalog (body = the catalog scripts/bazaar-sync.mjs writes). */
 export async function uploadCatalog(request, env) {
   requireAdmin(request, env);
   const raw = await request.text();

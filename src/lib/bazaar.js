@@ -376,7 +376,7 @@ export function buildBazaar(itemsByFacilitator, { now = Math.floor(Date.now() / 
       words: [...new Set([...sig.split('-'), ...words(top.description).slice(0, 20)])].join(' '),
       offers: offers.slice(0, MAX_OFFERS).map((o) => ({
         uid: o.uid, host: o.host, resource: o.resource, type: o.type, method: o.method, price: o.price, network: o.priceNetwork,
-        calls: o.calls, match: o.match, facilitators: Object.keys(o.venues),
+        calls: o.calls, match: o.match, facilitators: Object.keys(o.venues), networks: o.networks,
       })),
     });
   }
@@ -408,7 +408,7 @@ export function buildBazaar(itemsByFacilitator, { now = Math.floor(Date.now() / 
       words: l.intent.join(' '),
       offers: quotes.sort((a, b) => a[1] - b[1]).map(([fac, price]) => ({
         uid: l.uid, host: l.host, resource: l.resource, type: l.type, method: l.method, price, network: l.priceNetwork,
-        calls: l.calls, match: null, facilitators: [fac],
+        calls: l.calls, match: null, facilitators: [fac], networks: l.networks,
       })),
     });
   }
@@ -528,6 +528,39 @@ export function healthView(h) {
   };
 }
 
+const PAYWALLED = new Set(['o', 'd', 'u']);
+
+/**
+ * Reliability of a set of endpoints (x402_health rows: history, ms_avg). One definition for the
+ * hourly per-provider roll-up and the provider page, so the two never disagree.
+ * uptime_pct = share of all probes that were answered with a paywall.
+ */
+export function reliabilityOf(rows) {
+  let probes = 0;
+  let paywalled = 0;
+  const out = { endpoints_checked: 0, uptime_pct: null, up: 0, down: 0, gone: 0, price_changed: 0, no_paywall: 0, latency_ms: null };
+  const ms = [];
+  for (const r of rows) {
+    const hist = String(r.history || '');
+    if (!hist) continue;
+    out.endpoints_checked++;
+    probes += hist.length;
+    for (const c of hist) if (PAYWALLED.has(c)) paywalled++;
+    const status = healthView({ checks: hist.length, history: hist }).status;
+    if (status === 'up') out.up++;
+    if (status === 'down') out.down++;
+    if (status === 'gone') out.gone++;
+    if (status === 'price_changed') out.price_changed++;
+    if (status === 'no_paywall') out.no_paywall++;
+    if (r.ms_avg != null) ms.push(r.ms_avg);
+  }
+  if (!out.endpoints_checked) return null;
+  out.uptime_pct = Math.round((paywalled / probes) * 100);
+  ms.sort((a, b) => a - b);
+  out.latency_ms = ms.length ? ms[ms.length >> 1] : null;
+  return out;
+}
+
 const USABLE = new Set(['up', 'unchecked', 'flaky']);
 
 /**
@@ -538,24 +571,29 @@ const USABLE = new Set(['up', 'unchecked', 'flaky']);
  *   avoid      usable but pricier than that
  *   broken     down, gone, answering without a paywall, or quoting a different price than listed
  *   mismatch   its description shares nothing with the others: probably a different product
+ *   other_network  (only with `network`) it does not accept payment on that network
  */
-export function verdict(cluster, healthByUid = new Map()) {
+export function verdict(cluster, healthByUid = new Map(), { network = null } = {}) {
   const offers = cluster.offers.map((o) => {
     const health = healthView(healthByUid.get(o.uid));
     const match = cluster.kind === 'venue' ? 'same_endpoint' : matchLabel(o.match);
-    return { ...o, health, matchLabel: match };
+    // Offers written before networks were recorded carry none: they are not ruled out.
+    const payable = !network || !Array.isArray(o.networks) || o.networks.includes(network);
+    return { ...o, health, matchLabel: match, payable };
   });
-  const usable = offers.filter((o) => o.matchLabel !== 'weak' && USABLE.has(o.health.status));
+  const usable = offers.filter((o) => o.payable && o.matchLabel !== 'weak' && USABLE.has(o.health.status));
   const verified = usable.filter((o) => o.health.status === 'up');
   const pick = verified[0] && (!usable[0] || verified[0].price <= usable[0].price * FAIR_FACTOR) ? verified[0] : usable[0] || null;
   for (const o of offers) {
-    if (o.matchLabel === 'weak') o.verdict = 'mismatch';
+    if (!o.payable) o.verdict = 'other_network';
+    else if (o.matchLabel === 'weak') o.verdict = 'mismatch';
     else if (!USABLE.has(o.health.status)) o.verdict = 'broken';
     else if (pick && o === pick) o.verdict = 'pay';
     else if (pick && o.price <= pick.price * FAIR_FACTOR) o.verdict = 'fair';
     else o.verdict = 'avoid';
+    delete o.payable;
   }
-  const priced = offers.filter((o) => o.verdict !== 'mismatch');
+  const priced = offers.filter((o) => o.verdict !== 'mismatch' && o.verdict !== 'other_network');
   const worst = priced.length ? Math.max(...priced.map((o) => o.price)) : null;
   const avoid = offers.filter((o) => o.verdict === 'avoid' || o.verdict === 'broken').length;
   return {

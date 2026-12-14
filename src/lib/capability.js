@@ -5,7 +5,7 @@
 // side by side, so an agent can see the cheapest provider for each input a job needs, and what
 // the job leaves after those inputs. Ported from three.ws (api/bazaar/arbitrage.js).
 //
-// Everything here is pure: the catalog is built offline (scripts/x402-catalog.mjs) because the
+// Everything here is pure: the catalog is built offline (scripts/bazaar-sync.mjs) because the
 // Worker's CPU budget is too small to parse facilitator pages, and the Worker only reads it.
 
 const STOP_WORDS = new Set(`

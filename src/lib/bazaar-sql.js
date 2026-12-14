@@ -234,7 +234,7 @@ export function planSync(build, current, { budget = null, now = Math.floor(Date.
 
   // The snapshot facts last, so readers never see a summary of rows not yet written.
   const top = build.listings.filter((l) => ids.has(l.uid)).slice(0, 200).map((l) => l.uid);
-  const meta = { ...build.meta, complete: counts.listings.deferred === 0, deferred: counts.listings.deferred, top };
+  const meta = { ...build.meta, complete: counts.listings.deferred === 0, deferred: counts.listings.deferred, top, watched: watch.length };
   st.push(`INSERT INTO intel_kv (name, version, value, updated_at) VALUES ('bazaar_meta', ${lit(build.meta.built_at)}, ${lit(JSON.stringify(meta))}, ${lit(now)}) ON CONFLICT (name) DO UPDATE SET version = excluded.version, value = excluded.value, updated_at = excluded.updated_at;`);
   spend(1);
   return { statements: st, counts, ids, complete: meta.complete };
