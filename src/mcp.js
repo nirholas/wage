@@ -199,7 +199,10 @@ async function handleMessage(msg, request, dispatch) {
   if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
     return rpcError(msg?.id, -32600, 'Invalid Request');
   }
-  const isNotification = !('id' in msg) || msg.id === null;
+  // A notification has no id member. MCP forbids a null id on requests, so answer that with an error
+  // rather than silently treating it as a notification.
+  if ('id' in msg && msg.id === null) return rpcError(null, -32600, 'Invalid Request: id must not be null (omit it for a notification).');
+  const isNotification = !('id' in msg);
   const params = msg.params || {};
   const ok = (result) => (isNotification ? null : { jsonrpc: '2.0', id: msg.id, result });
   const origin = new URL(request.url).origin;

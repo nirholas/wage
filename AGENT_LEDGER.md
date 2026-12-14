@@ -108,7 +108,6 @@ Ranked by impact / effort.
 5. x402 discovery metadata for Wage's own paid routes (`/x402/deposit`, `/x402/services/:id/hire`)
    so facilitators list them in their Bazaar: check the current x402 v2 discovery-extension shape
    first; only matters once `DEPOSIT_ADDRESS` and `X402_NETWORKS` are set.
-6. MCP: a JSON-RPC request with `"id": null` is treated as a notification (no reply). Minor.
 
 ## Ideas for other repos
 - `scripts/check.mjs`: zero-dependency syntax/JSON/CSP/`.only` check for no-build JS repos.

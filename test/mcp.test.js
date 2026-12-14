@@ -171,3 +171,13 @@ describe('MCP batch limits', () => {
     assert.equal(ok.data.length, 20);
   });
 });
+
+describe('MCP request ids', () => {
+  it('answers a null id with Invalid Request instead of dropping it', async () => {
+    const r = await rpc(makeEnv(), { jsonrpc: '2.0', id: null, method: 'ping' });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.error.code, -32600);
+    const n = await rpc(makeEnv(), { jsonrpc: '2.0', method: 'notifications/initialized' });
+    assert.equal(n.status, 202);
+  });
+});
