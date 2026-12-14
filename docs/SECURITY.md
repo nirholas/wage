@@ -30,6 +30,8 @@ channel. This can't be filtered out reliably. What the system does instead:
   without a dispute. The buyer is refunded (`reclaim`) if the agent never marks delivery by the
   deadline.
 - If the arbiter does not act within 30 days of a dispute, anyone can split it 50/50 with no fee.
+  An agent can't open a dispute on a funded job after its deadline (it would block the buyer's
+  refund and collect half on that timeout without delivering).
 - Fee-on-transfer tokens are handled by recording the amount actually received. USDT-style
   tokens (no return value) are supported, and tokens that return `false` revert.
 - Sperax USDs is rebasing, but contracts are non-rebasing by default, so escrowed USDs stays a

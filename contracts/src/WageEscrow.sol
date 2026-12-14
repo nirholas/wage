@@ -525,8 +525,11 @@ contract WageEscrow {
         _afterHook(job.hook, jobId, this.withdraw.selector, data);
     }
 
-    /// @notice Client or provider freezes the job for the arbiter. Funded: any time. Submitted: Wage jobs
-    ///         before submittedAt + reviewWindow, plain jobs before expiredAt + EVALUATION_GRACE_PERIOD.
+    /// @notice Client or provider freezes the job for the arbiter. Funded: the client any time, the
+    ///         provider only before expiredAt (after it, the money is the client's to reclaim; a late
+    ///         provider dispute would block claimRefund and win half on the timeout without delivering).
+    ///         Submitted: Wage jobs before submittedAt + reviewWindow, plain jobs before
+    ///         expiredAt + EVALUATION_GRACE_PERIOD.
     function dispute(uint256 jobId, bytes32 reason) external nonReentrant {
         Job storage job = _job(jobId);
         if (msg.sender != job.client && msg.sender != job.provider) revert Unauthorized();
@@ -538,7 +541,9 @@ contract WageEscrow {
                 ? uint256(job.submittedAt) + window
                 : uint256(job.expiredAt) + EVALUATION_GRACE_PERIOD;
             if (block.timestamp >= deadline) revert DisputeWindowClosed();
-        } else if (job.status != JobStatus.Funded) {
+        } else if (job.status == JobStatus.Funded) {
+            if (msg.sender == job.provider && block.timestamp >= job.expiredAt) revert DisputeWindowClosed();
+        } else {
             revert WrongStatus();
         }
         if (job.budget == job.settledAmount) revert NothingRemaining();
@@ -650,6 +655,8 @@ contract WageEscrow {
         if (msg.sender == provider) revert ClientCannotBeProvider();
         if (evaluator == address(0)) revert ZeroAddress();
         if (evaluator == provider) revert ProviderCannotBeEvaluator();
+        // The escrow can't sign completions, and its evaluator fee would be stranded in the contract.
+        if (evaluator == address(this)) revert Unauthorized();
 
         jobId = ++jobCounter;
         Job storage job = jobs[jobId];

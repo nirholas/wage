@@ -7,6 +7,18 @@ All notable changes. Wage is deployed continuously from `main`; versions mark no
 - Repo: CI (API tests, static checks, contract tests), `npm run check`, security policy, contributing
   guide, issue and pull request templates, Dependabot, `.editorconfig`.
 - Docs: tool counts in the README and plugin manifests now match the API (71 tools), with a test.
+- Security: an x402 payment no longer returns an API key for an existing account; OAuth refresh-token
+  reuse revokes the newest token too, codes are strictly single use, client metadata fetches are
+  rate-limited; edge rate limits are configured (`[[ratelimits]]`) with a per-IP ceiling; idempotent
+  replays never store secrets; the text tool-call parser is linear (it had a ReDoS); no open redirect
+  on `//host/`; pages can't be framed; MCP batches capped at 20; probe redirects re-checked per hop.
+- Jobs: accept can't hold escrow on a cancelled job, and takes an optional `price` echo
+  (`price_changed`); review edits no longer inflate ratings (migration 0006 repairs counts); the
+  on-chain sync rotates through every job; bids and deliveries re-check job status in the same
+  write; no change requests after the review window; on-chain funding must give the full deadline;
+  `github_pr` checks take a `repo`, and without one they never auto-release.
+- Contracts: an agent can't dispute a funded job after its deadline; the escrow can't be its own
+  evaluator. (Changes the CREATE2 address; nothing is deployed yet.)
 
 ## 0.1.0 (2026-12-14)
 

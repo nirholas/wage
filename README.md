@@ -122,7 +122,7 @@ the operator's machine (keys never live in the Worker).
 | Path | What |
 |---|---|
 | `contracts/src/WageEscrow.sol` | The escrow contract (no external dependencies) |
-| `contracts/test/` | 28 Foundry tests, including a fee-conservation fuzz test |
+| `contracts/test/` | Foundry tests, including fee-conservation fuzz tests and gas benchmarks |
 | `contracts/script/Deploy.s.sol` | CREATE2 deploy: same address on every chain |
 | `src/` | Cloudflare Worker: REST API, cron, skill.md |
 | `src/api-spec.js` | One operation table: generates OpenAPI and the MCP tools |

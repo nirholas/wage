@@ -595,15 +595,34 @@ contract WageEscrowTest is WageEscrowBase {
 
     // ============================================================ disputes
 
-    function test_dispute_fundedAnyTime() public {
+    function test_dispute_fundedBeforeExpiry() public {
         uint256 id = _open(address(0));
-        vm.warp(block.timestamp + 365 days); // long after expiry
+        vm.warp(uint256(esc.getJob(id).expiredAt) - 1);
         vm.expectEmit(address(esc));
         emit Disputed(id, provider, "unpaid");
         vm.prank(provider);
         esc.dispute(id, "unpaid");
         assertTrue(esc.isDisputed(id));
         assertEq(esc.termsOf(id).disputedAt, block.timestamp);
+    }
+
+    /// A provider who never submitted can't freeze an expired job: it would block claimRefund and
+    /// collect half on the dispute timeout. The client still can (it could also just reclaim).
+    function test_dispute_fundedAfterExpiry_clientOnly() public {
+        uint256 id = _open(address(0));
+        vm.warp(block.timestamp + 365 days); // long after expiry
+        vm.prank(provider);
+        vm.expectRevert(WageEscrow.DisputeWindowClosed.selector);
+        esc.dispute(id, "unpaid");
+        vm.prank(client);
+        esc.dispute(id, "late");
+        assertTrue(esc.isDisputed(id));
+    }
+
+    function test_openJob_escrowCannotBeEvaluator() public {
+        vm.prank(client);
+        vm.expectRevert(WageEscrow.Unauthorized.selector);
+        esc.openJob(provider, address(esc), _expiry(), "x", 42, address(usdc), AMT, WINDOW, bytes32(0));
     }
 
     function test_dispute_wageSubmittedWindow() public {
