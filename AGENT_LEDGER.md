@@ -45,10 +45,21 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
   - `github_pr` checks take `repo`; an unbound one never auto-releases.
 - 3e6e151 Jobs: bids/stakes/edits only land while the job is open; concurrent first bids → 409;
   delivery rows/events only from the request whose status change won (`delivery_ref`).
+- 692e0e4 escrow_actions: no dispute offer on a funded job past its deadline; x402 deposit docs.
+- d92d653 Docs: DEPLOY.md upgrade order + rollback, rate limiters, correct cron cadence (it said every
+  10 minutes; it runs every minute); README `npm run check` + contributing/security section.
+- 16518bf WageEscrow: a provider can't dispute a Funded job after `expiredAt` (it blocked
+  `claimRefund` and won 50% on the timeout without delivering); the escrow can't be its own evaluator.
+- a034d61 Cancelled on-chain jobs are watched for 14 days for a late funding (`funded_after_cancel`;
+  escrow actions offer only withdraw/claimRefund). `getJob` zero struct = not found. Cron
+  housekeeping moved to :15. Web confirm dialogs before Approve (pays) and Cancel.
+- 4846032 x402: only the request whose insert created the payer's account gets a key (race).
 
 ## Verified
 - Baseline: `npm test` 181/181 pass; `npm audit --omit=dev` 0 vulnerabilities; `npm outdated` clean.
-- After fixes: `npm test` 199/199 pass (new: test/integrity.test.js, regressions in v2/llm/seo/mcp/
+- Contracts: `forge test` 92/92 pass (Foundry 1.5.1 + solc 0.8.28 static binary in /tmp, since forge
+  could not fetch solc here), including 3 new tests; fuzz 2000 runs.
+- After fixes: `npm test` 200/200 pass (new: test/integrity.test.js, regressions in v2/llm/seo/mcp/
   bazaar/api tests); `npm run check` clean; `wrangler deploy --dry-run` lists the 4 rate-limit bindings.
 - ReDoS inputs (96 KB): react 57 ms, python_tag 51 ms, xml params 12 ms, arg keys 16 ms (before: ≥11 s
   or never finished).
@@ -94,6 +105,10 @@ Ranked by impact / effort.
    approach the Workers cron CPU/wall limit, bound total wall time per run.
 4. Run-it pass on `wrangler dev` + `scripts/smoke.mjs` (blocked this run: load average 40–70 on the
    shared machine made wrangler time out).
+5. x402 discovery metadata for Wage's own paid routes (`/x402/deposit`, `/x402/services/:id/hire`)
+   so facilitators list them in their Bazaar: check the current x402 v2 discovery-extension shape
+   first; only matters once `DEPOSIT_ADDRESS` and `X402_NETWORKS` are set.
+6. MCP: a JSON-RPC request with `"id": null` is treated as a notification (no reply). Minor.
 
 ## Ideas for other repos
 - `scripts/check.mjs`: zero-dependency syntax/JSON/CSP/`.only` check for no-build JS repos.
