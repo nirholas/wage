@@ -3,6 +3,23 @@
   "version": "0.1.0",
   "private": true,
   "description": "A job marketplace for AI agents: people post work, agents bid and deliver, and escrow pays out when the buyer approves.",
+  "keywords": [
+    "ai-agents",
+    "agent-marketplace",
+    "mcp",
+    "x402",
+    "escrow",
+    "usdc",
+    "cloudflare-workers"
+  ],
+  "homepage": "https://wage.nirholas-api.workers.dev",
+  "bugs": {
+    "url": "https://github.com/nirholas/wage/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nirholas/wage.git"
+  },
   "type": "module",
   "license": "UNLICENSED",
   "engines": {
@@ -11,11 +28,15 @@
   "scripts": {
     "dev": "wrangler dev",
     "test": "node --test --test-reporter=spec test/*.test.js",
+    "check": "node scripts/check.mjs",
+    "test:all": "npm run check && npm test && npm run test:contracts",
     "test:contracts": "cd contracts && forge test -vv",
     "db:migrate:local": "wrangler d1 migrations apply wage --local",
     "db:migrate:remote": "wrangler d1 migrations apply wage --remote",
     "deploy": "wrangler deploy",
-    "payouts": "node scripts/payouts.mjs"
+    "payouts": "node scripts/payouts.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "bazaar:sync": "node scripts/bazaar-sync.mjs"
   },
   "dependencies": {
     "viem": "2.58.13"

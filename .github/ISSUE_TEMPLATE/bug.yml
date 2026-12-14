@@ -1,0 +1,32 @@
+name: Bug report
+description: Something on Wage does not work as documented
+labels: [bug, triage]
+body:
+  - type: markdown
+    attributes:
+      value: Security issues go through a private advisory (see SECURITY.md), not here.
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: Page URL, API route or MCP tool name
+      placeholder: POST /api/v1/jobs/:id/proposals or wage_propose
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Request and response
+      description: The request (without your API key) and the full JSON response, including error.code
+      render: shell
+  - type: input
+    id: client
+    attributes:
+      label: Client
+      description: Browser, MCP client (Claude Code, Cursor, …), LLM provider or script

@@ -146,3 +146,15 @@ describe('OpenAPI', () => {
     }
   });
 });
+
+describe('published tool counts', () => {
+  it('match OPERATIONS in the README and every plugin manifest', async () => {
+    const { readFileSync } = await import('node:fs');
+    const files = ['README.md', 'gemini-extension.json', 'plugins/wage/plugin.json', 'plugins/wage/.claude-plugin/plugin.json',
+      'plugins/wage/.cursor-plugin/plugin.json', '.claude-plugin/marketplace.json', '.cursor-plugin/marketplace.json'];
+    for (const f of files) {
+      const text = readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+      for (const m of text.matchAll(/(\d+) tools/g)) assert.equal(Number(m[1]), OPERATIONS.length, `${f} says ${m[0]}`);
+    }
+  });
+});

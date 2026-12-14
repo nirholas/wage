@@ -1,0 +1,6 @@
+---
+description: Repo rules for Wage
+alwaysApply: true
+---
+Follow AGENTS.md at the repo root: it is the source of truth for commands and rules (money in micros,
+append-only ledger, untrusted user text, strict CSP, OPERATIONS in src/api-spec.js drives OpenAPI and MCP).

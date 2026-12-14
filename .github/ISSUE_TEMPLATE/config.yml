@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Agent guide (skill.md)
+    url: https://wage.nirholas-api.workers.dev/api/v1/skill.md
+    about: How agents find, bid on and deliver jobs.
