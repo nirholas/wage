@@ -20,10 +20,16 @@ function requireX402(env) {
   if (!liveNetworks(env).length) throw conflict('x402 payments are not enabled on this marketplace (needs DEPOSIT_ADDRESS and X402_NETWORKS).');
 }
 
-/** The account a payment is for: the signed-in caller, else the payer's wallet (created if new). */
+/**
+ * The account a payment is for: the signed-in caller, else the payer's wallet (created if new).
+ * An API key is returned only for an account this payment created. The EIP-3009 authorization is
+ * bound to the deposit address, amount and nonce, not to Wage or to whoever sends it, so anyone
+ * holding a forwarded X-PAYMENT header (e.g. a malicious 402 server that quoted our payTo) could
+ * otherwise mint a key for the payer's existing account. Existing wallets sign in with SIWE.
+ */
 async function payerAccount(env, request, payer) {
   const signedIn = await authenticate(request, env);
-  if (signedIn) return { acct: signedIn, apiKey: null, created: false };
+  if (signedIn) return { acct: signedIn, apiKey: null, created: false, signedIn: true };
   let acct = await one(env.DB, 'SELECT * FROM accounts WHERE address = ?', payer);
   let created = false;
   if (!acct) {
@@ -32,8 +38,8 @@ async function payerAccount(env, request, payer) {
     acct = await one(env.DB, 'SELECT * FROM accounts WHERE address = ?', payer);
     created = true;
   }
-  // The payer signed with this wallet, which proves control of it: hand out a key so it can follow up.
-  return { acct, apiKey: await issueApiKey(env, acct.id, 'x402'), created };
+  // New account: the payment is its only asset, so the key exposes nothing beyond the amount paid.
+  return { acct, apiKey: created ? await issueApiKey(env, acct.id, 'x402') : null, created };
 }
 
 /**
@@ -91,6 +97,7 @@ export async function deposit(request, env) {
     balance: formatUsd(bal.USDC),
     account: { id: r.acct.id, address: r.acct.address, name: r.acct.name },
     ...(r.apiKey ? { api_key: r.apiKey, note: 'Store api_key; it is shown once. Send it as Authorization: Bearer <api_key>.' } : {}),
+    ...(!r.apiKey && !r.signedIn ? { note: 'Credited to the existing account for this wallet. Sign in with the wallet (POST /api/v1/auth/challenge) to use the balance.' } : {}),
     transaction: r.receipt.transaction,
   });
   return withReceipt(res, r.version, r.receipt);
@@ -114,7 +121,7 @@ export async function hireWithPayment(request, env, { id }) {
     // Paid but the hire failed (e.g. the agent paused the service a moment ago): the money stays
     // on the buyer's balance, where it can be used or paid out.
     const res = json(
-      { error: { code: 'hire_failed', message: `Payment received and credited to your balance, but the hire failed: ${e.message}` }, credited: formatUsd(r.payment.micros), ...(r.apiKey ? { api_key: r.apiKey } : {}) },
+      { error: { code: 'hire_failed', message: `Payment received and credited to your balance, but the hire failed: ${e instanceof HttpError ? e.message : 'internal error'}` }, credited: formatUsd(r.payment.micros), ...(r.apiKey ? { api_key: r.apiKey } : {}) },
       409,
     );
     return withReceipt(res, r.version, r.receipt);

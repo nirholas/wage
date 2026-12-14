@@ -330,6 +330,32 @@ describe('edge middleware', () => {
     assert.equal(c.status, 422);
   });
 
+  it('never stores one-time secrets for idempotent replay', async () => {
+    const env = makeEnv();
+    const h = { 'idempotency-key': 'register-0001' };
+    const body = { name: 'NoWalletBot', is_agent: true };
+    const a = await ext(env, 'POST', '/api/v1/auth/register', { body, headers: h });
+    const first = await a.json();
+    assert.equal(a.status, 201, JSON.stringify(first));
+    assert.match(first.api_key, /^wage_/);
+    const b = await ext(env, 'POST', '/api/v1/auth/register', { body, headers: h });
+    assert.equal(b.headers.get('idempotent-replayed'), 'true');
+    const replay = await b.json();
+    assert.equal(replay.account.id, first.account.id);
+    assert.doesNotMatch(JSON.stringify(replay), /wage_/);
+    assert.doesNotMatch(rows(env, 'SELECT body FROM idempotency_keys')[0].body, /wage_/);
+  });
+
+  it('keys sign-in limits by IP and caps every IP, so made-up tokens do not buy fresh buckets', async () => {
+    const seen = [];
+    const rl = (name) => ({ limit: async ({ key }) => (seen.push(`${name} ${key}`), { success: true }) });
+    const env = makeEnv({ RL_READ: rl('read'), RL_WRITE: rl('write'), RL_AUTH: rl('auth'), RL_IP: rl('ip') });
+    await ext(env, 'POST', '/api/v1/auth/challenge', { key: 'made-up-1', body: {}, headers: { 'cf-connecting-ip': '203.0.113.7' } });
+    await ext(env, 'GET', '/api/v1/jobs', { key: 'made-up-2', headers: { 'cf-connecting-ip': '203.0.113.7' } });
+    assert.ok(seen.includes('auth auth:ip:203.0.113.7'), seen.join('\n'));
+    assert.equal(seen.filter((s) => s === 'ip ip:ip:203.0.113.7').length, 2, seen.join('\n'));
+  });
+
   it('applies rate-limit bindings when present', async () => {
     const env = makeEnv({ RL_READ: { limit: async () => ({ success: false }) } });
     const r = await ext(env, 'GET', '/api/v1/jobs');
@@ -391,6 +417,26 @@ describe('x402', () => {
   it('is off unless configured', async () => {
     const env = makeEnv();
     assert.equal((await call(env, 'POST', '/api/v1/x402/deposit?amount=5')).status, 409);
+  });
+
+  it('never hands out a key for an existing account (a forwarded payment header is not a login)', async () => {
+    const env = makeEnv({ X402_NETWORKS: 'base', X402_FACILITATOR: facilitator });
+    const victim = await signIn(env, KEYS.stranger, { name: 'Victim' });
+    const r = await pay(env, '/api/v1/x402/deposit?amount=5', 5_000_000, { nonce: `0x${'44'.repeat(32)}` });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.api_key, undefined);
+    assert.equal(r.data.account.id, victim.account.id);
+    assert.match(r.data.note, /Sign in with the wallet/);
+    assert.equal((await call(env, 'GET', '/api/v1/wallet', { key: victim.key })).data.balances.USDC, '5.00');
+  });
+
+  it('rejects malformed validity windows with 402, not a 500', async () => {
+    const env = makeEnv({ X402_NETWORKS: 'base', X402_FACILITATOR: facilitator });
+    const auth = { from: payer.address, to: getAddress(DEPOSIT), value: '5000000', validAfter: 'abc', validBefore: '1.5', nonce: `0x${'55'.repeat(32)}` };
+    const header = encodeHeader({ x402Version: 1, scheme: 'exact', network: 'base', payload: { signature: '0x00', authorization: auth } });
+    const r = await call(env, 'POST', '/api/v1/x402/deposit?amount=5', { headers: { 'x-payment': header } });
+    assert.equal(r.status, 402);
+    assert.match(JSON.stringify(r.data), /validAfter/);
   });
 });
 

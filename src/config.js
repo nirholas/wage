@@ -236,4 +236,5 @@ export const ERC8004 = {
 };
 
 /** Who may call the API how often (per minute). Enforced with the Workers rate-limit binding. */
-export const RATE_LIMITS = { read: 600, write: 120, auth: 30 };
+// Per minute. Must match the [[ratelimits]] bindings in wrangler.toml.
+export const RATE_LIMITS = { read: 600, write: 120, auth: 30, ip: 1200 };

@@ -526,6 +526,9 @@ describe('OAuth 2.1 for MCP connectors', () => {
     const reuse = await raw(env, 'POST', '/oauth/token', { body: form({ grant_type: 'refresh_token', refresh_token: tok.data.refresh_token }), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
     assert.equal(reuse.data.error, 'invalid_grant');
     assert.equal((await raw(env, 'GET', '/api/v1/me', { headers: { authorization: `Bearer ${ref.data.access_token}` } })).status, 401);
+    // …and the newest refresh token, so a thief holding it can't mint a fresh pair.
+    const stolen = await raw(env, 'POST', '/oauth/token', { body: form({ grant_type: 'refresh_token', refresh_token: ref.data.refresh_token }), headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+    assert.equal(stolen.data.error, 'invalid_grant');
   });
 
   it('existing account by API key; wrong PKCE verifier fails; revoke works', async () => {

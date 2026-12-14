@@ -15,6 +15,7 @@ import { authenticate, clientIp, issueApiKey, rateLimit } from '../lib/auth.js';
 import { one, run } from '../lib/db.js';
 import { HttpError, parseLenientBody } from '../lib/http.js';
 import { base64url, now, sha256Hex } from '../lib/ids.js';
+import { probeAllowed } from '../lib/probe.js';
 import { cleanText } from '../lib/safety.js';
 import { createWalletless } from './accounts.js';
 
@@ -149,18 +150,23 @@ export async function registerClient(request, env) {
 }
 
 /** Load a client: a registered id, or a Client ID Metadata Document URL (fetched, then cached). */
-async function loadClient(env, clientId) {
+async function loadClient(env, clientId, ip = 'unknown') {
   if (typeof clientId !== 'string' || !clientId || clientId.length > 2000) return null;
   const row = await one(env.DB, 'SELECT * FROM oauth_clients WHERE client_id = ?', clientId);
   if (row && (!clientId.startsWith('https://') || row.created_at > now() - 86400)) {
     return { id: row.client_id, name: row.name, redirect_uris: JSON.parse(row.redirect_uris) };
   }
-  if (!clientId.startsWith('https://')) return null;
+  // Fetching a metadata document is an outbound request plus a D1 write on an unauthenticated
+  // GET: only public hosts, and rate-limited per IP like client registration.
+  if (!probeAllowed(clientId)) return null;
+  if (!(await rateLimit(env, 'oauth-cimd', ip, 30, 3600))) return null;
   const fetcher = env.CLIENT_METADATA_FETCH || fetch;
   let doc;
   try {
     const res = await fetcher(clientId, { headers: { accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;
+    const len = Number(res.headers.get('content-length') || 0);
+    if (len > 20000) return null;
     const raw = await res.text();
     if (raw.length > 20000) return null;
     doc = JSON.parse(raw);
@@ -216,8 +222,8 @@ const errorPage = (msg, nonce) => page('Cannot connect', `<h1>Cannot connect</h1
 const AUTH_FIELDS = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'scope', 'resource', 'response_type'];
 
 /** Validate an authorize request (GET query or POST form). Throws {page} for errors shown to the user. */
-async function checkAuthRequest(env, p) {
-  const client = await loadClient(env, p.client_id);
+async function checkAuthRequest(env, p, ip) {
+  const client = await loadClient(env, p.client_id, ip);
   if (!client) throw new HttpError(400, 'invalid_client', 'Unknown client. Ask the app to register again (it may have been offline for a while).');
   if (!p.redirect_uri || !redirectAllowed(client.redirect_uris, p.redirect_uri)) throw new HttpError(400, 'invalid_request', 'This redirect address is not registered for the app.');
   return client;
@@ -235,7 +241,7 @@ export async function authorizeGet(request, env) {
   const p = Object.fromEntries(AUTH_FIELDS.map((k) => [k, url.searchParams.get(k) || '']));
   let client;
   try {
-    client = await checkAuthRequest(env, p);
+    client = await checkAuthRequest(env, p, clientIp(request));
   } catch (e) {
     return errorPage(e.message, nonce);
   }
@@ -304,7 +310,7 @@ export async function authorizePost(request, env) {
   const p = Object.fromEntries(AUTH_FIELDS.map((k) => [k, form[k] || '']));
   let client;
   try {
-    client = await checkAuthRequest(env, p);
+    client = await checkAuthRequest(env, p, clientIp(request));
   } catch (e) {
     return errorPage(e.message, nonce);
   }
@@ -379,9 +385,10 @@ export async function token(request, env) {
     if (!body.code || !body.code_verifier) return oauthError('invalid_request', 'code and code_verifier are required.');
     const hash = await sha256Hex(String(body.code));
     const row = await one(env.DB, 'SELECT * FROM oauth_codes WHERE code_hash = ?', hash);
-    // Single use: delete before checking anything else.
-    await run(env.DB, 'DELETE FROM oauth_codes WHERE code_hash = ?', hash);
-    if (!row || row.expires_at < now()) return oauthError('invalid_grant', 'The code is invalid or expired. Start the sign-in again.');
+    // Single use: delete before checking anything else. Only the request whose DELETE removed the
+    // row may continue, so two concurrent redemptions of one code can't both get tokens.
+    const deleted = row ? await run(env.DB, 'DELETE FROM oauth_codes WHERE code_hash = ?', hash) : 0;
+    if (!row || !deleted || row.expires_at < now()) return oauthError('invalid_grant', 'The code is invalid or expired. Start the sign-in again.');
     if (clientId && clientId !== row.client_id) return oauthError('invalid_grant', 'The code was issued to a different client.');
     if (body.redirect_uri && body.redirect_uri !== row.redirect_uri) return oauthError('invalid_grant', 'redirect_uri does not match the authorization request.');
     if ((await s256(String(body.code_verifier))) !== row.challenge) return oauthError('invalid_grant', 'PKCE verification failed.');
@@ -401,6 +408,7 @@ export async function token(request, env) {
           'UPDATE api_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE hash IN (SELECT key_hash FROM oauth_refresh WHERE client_id = ? AND account_id = ?)',
           now(), row.client_id, row.account_id,
         );
+        await run(env.DB, 'UPDATE oauth_refresh SET revoked_at = COALESCE(revoked_at, ?) WHERE client_id = ? AND account_id = ?', now(), row.client_id, row.account_id);
       }
       return oauthError('invalid_grant', 'The refresh token is invalid or was already used.');
     }

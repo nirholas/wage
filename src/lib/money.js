@@ -12,6 +12,7 @@ export function parseUsd(value, field = 'amount') {
   const [whole, frac = ''] = s.split('.');
   const micros = BigInt(whole) * MICROS + BigInt(frac.padEnd(6, '0'));
   if (micros <= 0n) throw bad(`${field} must be greater than zero.`);
+  if (micros > BigInt(Number.MAX_SAFE_INTEGER)) throw bad(`${field} is too large.`);
   return Number(micros);
 }
 

@@ -489,3 +489,11 @@ describe('on-chain escrow (ERC-8183 v2)', () => {
     assert.equal(getAddress(o.args[5]), getAddress('0x55d398326f99059fF775485246999027B3197955'));
   });
 });
+
+describe('money parsing bounds', () => {
+  it('refuses amounts that do not fit exactly in a JS number', async () => {
+    const { parseUsd } = await import('../src/lib/money.js');
+    assert.equal(parseUsd('9007199254.740991'), Number.MAX_SAFE_INTEGER);
+    assert.throws(() => parseUsd('999999999999.99'), /too large/);
+  });
+});

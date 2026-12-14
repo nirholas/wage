@@ -131,8 +131,15 @@ export async function checkPayment(env, terms, { version, payload }) {
   }
   if (value !== required) throw reject(`The authorization must be for exactly ${required} base units.`);
   const t = BigInt(Math.floor(Date.now() / 1000));
-  if (BigInt(auth.validAfter ?? 0) > t) throw reject('The authorization is not valid yet.');
-  if (BigInt(auth.validBefore ?? 0) < t + 30n) throw reject('The authorization expires too soon (or has expired).');
+  let validAfter, validBefore;
+  try {
+    validAfter = BigInt(auth.validAfter ?? 0);
+    validBefore = BigInt(auth.validBefore ?? 0);
+  } catch {
+    throw reject('authorization.validAfter and validBefore must be integers (unix seconds).');
+  }
+  if (validAfter > t) throw reject('The authorization is not valid yet.');
+  if (validBefore < t + 30n) throw reject('The authorization expires too soon (or has expired).');
   const n = X402_NETWORKS[name];
   const token = CHAINS[n.chain].tokens.USDC;
   let ok = false;
@@ -146,8 +153,8 @@ export async function checkPayment(env, terms, { version, payload }) {
         from: getAddress(auth.from),
         to: getAddress(auth.to),
         value,
-        validAfter: BigInt(auth.validAfter ?? 0),
-        validBefore: BigInt(auth.validBefore),
+        validAfter,
+        validBefore,
         nonce: auth.nonce,
       },
       signature,
@@ -179,9 +186,14 @@ export function facilitator(env) {
         body: JSON.stringify({ x402Version: version, paymentPayload, paymentRequirements }),
       });
     } catch (e) {
-      return { error: `facilitator unreachable (${e?.message || e})` };
+      console.error(`x402 facilitator /${route} unreachable:`, e?.message || e);
+      return { error: 'facilitator unreachable' };
     }
-    if (!r.ok) return { error: `facilitator /${route} HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 300)}` };
+    if (!r.ok) {
+      // The facilitator's error body is logged for the operator, not echoed to the payer.
+      console.error(`x402 facilitator /${route} HTTP ${r.status}:`, (await r.text().catch(() => '')).slice(0, 300));
+      return { error: `facilitator /${route} HTTP ${r.status}` };
+    }
     return r.json();
   };
   return {

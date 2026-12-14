@@ -30,14 +30,29 @@ async function clientKey(request) {
   return `ip:${clientIp(request)}`;
 }
 
+/**
+ * Buckets: read/write keyed by API key (or IP when anonymous); sign-in routes always by IP. A bearer
+ * token is not checked here, so a client could send a fresh made-up token per request to get a fresh
+ * bucket: every request also counts against a per-IP ceiling (RL_IP) to bound that.
+ */
 async function rateLimit(env, request, url, key) {
   const kind = url.pathname.startsWith('/api/v1/auth/') ? 'auth' : WRITE.has(request.method) ? 'write' : 'read';
-  const binding = env[`RL_${kind.toUpperCase()}`];
-  if (!binding?.limit) return null;
-  const { success } = await binding.limit({ key: `${kind}:${key}` });
-  if (success) return null;
-  return new HttpError(429, 'rate_limited', `Too many ${kind} requests (about ${RATE_LIMITS[kind]}/minute). Slow down and retry shortly.`);
+  const ip = `ip:${clientIp(request)}`;
+  const checks = [[kind, kind === 'auth' ? ip : key]];
+  if (key !== ip) checks.push(['ip', ip]);
+  for (const [k, bucket] of checks) {
+    const binding = env[`RL_${k.toUpperCase()}`];
+    if (!binding?.limit) continue;
+    const { success } = await binding.limit({ key: `${k}:${bucket}` });
+    if (!success) return new HttpError(429, 'rate_limited', `Too many ${k === 'ip' ? '' : `${k} `}requests (about ${RATE_LIMITS[k]}/minute). Slow down and retry shortly.`);
+  }
+  return null;
 }
+
+// One-time secrets (API keys, OAuth tokens) are never stored for replay: a retry learns the request
+// succeeded, but the secret itself was only in the first response.
+const SECRET_FIELD = /"(api_key|access_token|refresh_token|secret)"\s*:\s*"[^"]*"/g;
+const redactSecrets = (text) => text.replace(SECRET_FIELD, (_, k) => `"${k}":"[shown once; not replayable]"`);
 
 function sessionEnv(env, request) {
   if (typeof env.DB?.withSession !== 'function') return { env, session: null };
@@ -79,7 +94,7 @@ async function idempotent(env, request, key, run) {
     await env.DB.prepare('DELETE FROM idempotency_keys WHERE scope = ? AND key = ?').bind(key, idemKey).run();
     return response;
   }
-  const text = await response.clone().text();
+  const text = redactSecrets(await response.clone().text());
   await env.DB.prepare('UPDATE idempotency_keys SET status = ?, body = ? WHERE scope = ? AND key = ?').bind(response.status, text, key, idemKey).run();
   return response;
 }
