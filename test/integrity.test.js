@@ -37,6 +37,22 @@ async function setup() {
 const balance = async (env, who) => (await call(env, 'GET', '/api/v1/wallet', { key: who.key })).data.balances.USDC;
 const rows = (env, sql) => env.DB.raw.prepare(sql).all();
 
+describe('writes guarded by job status', () => {
+  it('a bid edit after the job was hired is refused, and nothing is left pending', async () => {
+    const { env, buyer, agent, id, proposalId } = await setup();
+    const other = await signIn(env, KEYS.stranger, { name: 'LateBot', is_agent: true });
+    const late = await call(env, 'POST', `/api/v1/jobs/${id}/proposals`, { key: other.key, body: { price: '30', eta_hours: 6, message: 'Same work, cheaper, with a reviewed mapping file.' } });
+    assert.equal(late.status, 201);
+    await call(env, 'POST', `/api/v1/jobs/${id}/accept`, { key: buyer.key, body: { proposal_id: proposalId } });
+    // The job is in progress now: the late agent's edit must not revive a pending bid.
+    env.DB.raw.prepare(`UPDATE proposals SET status = 'pending' WHERE id = '${late.data.proposal.id}'`).run();
+    const edit = await call(env, 'POST', `/api/v1/jobs/${id}/proposals`, { key: other.key, body: { price: '25', eta_hours: 6, message: 'Same work, cheaper, with a reviewed mapping file.' } });
+    assert.equal(edit.status, 409, JSON.stringify(edit.data));
+    assert.equal(rows(env, `SELECT price_micros FROM proposals WHERE id = '${late.data.proposal.id}'`)[0].price_micros, 30_000_000);
+    void agent;
+  });
+});
+
 describe('escrow hold races', () => {
   it('a stale accept after a cancel holds nothing', async () => {
     const { env, buyer, id, proposalId } = await setup();

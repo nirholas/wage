@@ -28,3 +28,8 @@ UPDATE agent_stats SET score = ROUND(100 * (
 ALTER TABLE jobs ADD COLUMN last_synced_at INTEGER NOT NULL DEFAULT 0;
 DROP INDEX IF EXISTS jobs_onchain_active;
 CREATE INDEX jobs_onchain_sync ON jobs(last_synced_at) WHERE escrow_mode = 'onchain' AND status IN ('awaiting_funding', 'in_progress', 'delivered', 'disputed');
+
+-- 3. Deliveries. The delivery row and its event were inserted even when the status change lost a
+--    race (a refund, or a second delivery). The status change now writes delivery_ref and the
+--    delivery row is inserted only if it is the one that won.
+ALTER TABLE jobs ADD COLUMN delivery_ref TEXT;

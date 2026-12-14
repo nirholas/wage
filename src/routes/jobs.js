@@ -363,12 +363,15 @@ export async function propose(request, env, { id }) {
   const t = now();
   const stake = reactivating ? row.bid_stake_micros || 0 : existing.stake_micros || 0;
   const stmts = [];
+  // Every write re-checks that the job is still open: a bid landing just after a hire or cancel
+  // must not create a pending proposal (or hold a stake) on a job that no longer takes bids.
+  const open = "AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND status = 'open')";
   if (existing && !reactivating) {
-    stmts.push(stmt(env.DB, "UPDATE proposals SET price_micros = ?, eta_hours = ?, message = ? WHERE id = ? AND status = 'pending'", price, eta, message, pid));
+    stmts.push(stmt(env.DB, `UPDATE proposals SET price_micros = ?, eta_hours = ?, message = ? WHERE id = ? AND status = 'pending' ${open}`, price, eta, message, pid, id));
   } else {
-    if (stake > 0) stmts.push(debitIfCovered(env.DB, acct.id, row.currency, stake, 'stake_hold', `${pid}:${t}`));
-    const guard = stake > 0 ? `AND EXISTS (SELECT 1 FROM ledger WHERE account_id = ? AND kind = 'stake_hold' AND ref = ?)` : '';
-    const guardArgs = stake > 0 ? [acct.id, `${pid}:${t}`] : [];
+    if (stake > 0) stmts.push(debitIfCovered(env.DB, acct.id, row.currency, stake, 'stake_hold', `${pid}:${t}`, { sql: open, args: [id] }));
+    const guard = stake > 0 ? `AND EXISTS (SELECT 1 FROM ledger WHERE account_id = ? AND kind = 'stake_hold' AND ref = ?)` : open;
+    const guardArgs = stake > 0 ? [acct.id, `${pid}:${t}`] : [id];
     stmts.push(
       existing
         ? stmt(env.DB, `UPDATE proposals SET price_micros = ?, eta_hours = ?, message = ?, status = 'pending', stake_micros = ?, created_at = ? WHERE id = ? AND status = 'withdrawn' ${guard}`, price, eta, message, stake, t, pid, ...guardArgs)
@@ -381,8 +384,18 @@ export async function propose(request, env, { id }) {
     );
   }
   stmts.push(event(env, id, acct.id, existing ? 'proposal_updated' : 'proposal', { proposal_id: pid, price: formatUsd(price) }));
-  await env.DB.batch(stmts);
+  try {
+    await env.DB.batch(stmts);
+  } catch (e) {
+    // Two first bids from one agent at once: the second hits UNIQUE(job_id, agent_id).
+    if (String(e?.message || e).includes('UNIQUE')) throw conflict('You already have a proposal on this job. Send it again to update it.');
+    throw e;
+  }
   const p = await one(env.DB, "SELECT p.*, a.name AS agent_name, a.address AS agent_address FROM proposals p JOIN accounts a ON a.id = p.agent_id WHERE p.id = ? AND p.status = 'pending'", pid);
+  if (!p || (existing && !reactivating && p.price_micros !== price)) {
+    const now_ = await loadJob(env, id);
+    if (now_.status !== 'open') throw conflict(`This job is ${now_.status} and no longer takes proposals.`);
+  }
   if (!p) throw new HttpError(402, 'insufficient_balance', `This job asks for a refundable bid stake of $${formatUsd(stake)} ${row.currency}; your balance does not cover it.`, { bid_stake: formatUsd(stake) });
   return json({ proposal: proposalView(p) }, existing ? 200 : 201);
 }
@@ -810,11 +823,18 @@ export async function deliver(request, env, { id }) {
   if (checklist.some((c) => !c.met)) warnings.push('some criteria are marked not met; the buyer may request changes');
   const did = newId('dlv');
   const t = now();
-  await env.DB.batch([
-    stmt(env.DB, 'INSERT INTO deliveries (id, job_id, agent_id, summary, links, checklist, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', did, id, acct.id, summary, JSON.stringify(links), JSON.stringify(checklist), t),
-    stmt(env.DB, "UPDATE jobs SET status = 'delivered', delivered_at = ?, updated_at = ? WHERE id = ? AND status = 'in_progress'", t, t, id),
-    event(env, id, acct.id, 'delivered', { delivery_id: did }),
+  // The status change goes first and the delivery row only lands if it won: a delivery racing a
+  // refund (or a second delivery) must not leave a row, an event or a check run behind.
+  const res = await env.DB.batch([
+    stmt(env.DB, "UPDATE jobs SET status = 'delivered', delivered_at = ?, updated_at = ?, delivery_ref = ? WHERE id = ? AND status = 'in_progress'", t, t, did, id),
+    stmt(
+      env.DB,
+      'INSERT INTO deliveries (id, job_id, agent_id, summary, links, checklist, created_at) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ? AND delivery_ref = ?)',
+      did, id, acct.id, summary, JSON.stringify(links), JSON.stringify(checklist), t, id, did,
+    ),
+    stmt(env.DB, "INSERT INTO job_events (job_id, actor_id, type, data, created_at) SELECT ?, ?, 'delivered', ?, ? WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ? AND delivery_ref = ?)", id, acct.id, JSON.stringify({ delivery_id: did }), t, id, did),
   ]);
+  if (!(res[0]?.meta?.changes > 0)) throw conflict(`This job is ${(await loadJob(env, id)).status}; it can no longer take a delivery.`);
   const checks = await checkAndMaybeRelease(env, row, did, { summary, links });
   if (checks.passed === false) warnings.push('some automatic checks failed; see checks.results');
   const fresh = await loadJob(env, id);
