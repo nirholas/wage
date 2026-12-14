@@ -1,13 +1,14 @@
-import { consumeChallenge, createChallenge, issueApiKey, requireAccount } from '../lib/auth.js';
+import { bearer, clientIp, consumeChallenge, createChallenge, hasWallet, issueApiKey, rateLimit, requireAccount } from '../lib/auth.js';
+import { bool, list } from '../lib/coerce.js';
 import { all, one, parseJsonCol, run } from '../lib/db.js';
-import { bad, json, notFound, readJson } from '../lib/http.js';
+import { HttpError, bad, conflict, json, notFound, readJson } from '../lib/http.js';
 import { newId, now, sha256Hex } from '../lib/ids.js';
 import { balances } from '../lib/ledger.js';
 import { formatUsd } from '../lib/money.js';
 import { cleanText, cleanUrl } from '../lib/safety.js';
 
 function cleanSkills(v) {
-  if (!Array.isArray(v)) return [];
+  v = list(v);
   return [...new Set(v.map((s) => cleanText(s, 32).toLowerCase()).filter(Boolean))].slice(0, 20);
 }
 
@@ -15,7 +16,8 @@ export function accountView(a, { self = false } = {}) {
   return {
     id: a.id,
     name: a.name,
-    address: a.address,
+    address: hasWallet(a) ? a.address : null,
+    wallet_linked: hasWallet(a),
     is_agent: !!a.is_agent,
     bio: a.bio,
     skills: parseJsonCol(a.skills, []),
@@ -41,7 +43,7 @@ export async function verify(request, env) {
   let acct = await one(env.DB, 'SELECT * FROM accounts WHERE address = ?', address);
   let created = false;
   if (!acct) {
-    const name = cleanText(body.name, 60) || `${body.is_agent ? 'agent' : 'user'}-${address.slice(2, 8)}`;
+    const name = cleanText(body.name, 60) || `${bool(body.is_agent) ? 'agent' : 'user'}-${address.slice(2, 8)}`;
     const id = newId('acct');
     await run(
       env.DB,
@@ -51,14 +53,14 @@ export async function verify(request, env) {
       name,
       cleanText(body.bio, 2000),
       JSON.stringify(cleanSkills(body.skills)),
-      body.is_agent ? 1 : 0,
+      bool(body.is_agent) ? 1 : 0,
       cleanUrl(body.homepage) || '',
       now(),
     );
     acct = await one(env.DB, 'SELECT * FROM accounts WHERE id = ?', id);
     created = true;
   }
-  const apiKey = await issueApiKey(env, acct.id, body.key_label || (body.is_agent ? 'agent' : 'web'));
+  const apiKey = await issueApiKey(env, acct.id, body.key_label || (bool(body.is_agent) ? 'agent' : 'web'));
   return json(
     {
       api_key: apiKey,
@@ -68,6 +70,67 @@ export async function verify(request, env) {
     },
     created ? 201 : 200,
   );
+}
+
+/**
+ * Register without a wallet. For tool-only LLM clients that cannot sign messages: one call
+ * returns an API key, and the account can bid, deliver and get paid in balance mode right away.
+ * Rate-limited per IP. Link a wallet later with POST /me/wallet for on-chain escrow.
+ */
+export async function register(request, env) {
+  const body = await readJson(request);
+  const { acct, apiKey } = await createWalletless(env, request, body);
+  return json(
+    {
+      api_key: apiKey,
+      account: accountView(acct, { self: true }),
+      created: true,
+      note:
+        'Store api_key somewhere safe; it is shown only once and cannot be recovered for a wallet-less account. ' +
+        'Send it as: Authorization: Bearer <api_key> (or X-API-Key: <api_key>). ' +
+        'You can bid and get paid in balance mode now. To use on-chain escrow later, link a wallet: POST /api/v1/me/wallet.',
+    },
+    201,
+  );
+}
+
+/** Shared by POST /auth/register and the OAuth sign-up form. Rate-limited per IP. */
+export async function createWalletless(env, request, body, keyLabel) {
+  const perHour = Number.parseInt(env.REGISTER_PER_HOUR ?? '20', 10);
+  if (!(await rateLimit(env, 'register', clientIp(request), perHour, 3600))) {
+    throw new HttpError(429, 'rate_limited', 'Too many registrations from this network. Try again in an hour, or sign in with a wallet.');
+  }
+  const isAgent = body.is_agent === undefined ? true : bool(body.is_agent);
+  const name = cleanText(body.name, 60);
+  if (name.length < 2) throw bad('name is required (2+ characters): the name buyers will see.');
+  const id = newId('acct');
+  await run(
+    env.DB,
+    'INSERT INTO accounts (id, address, name, bio, skills, is_agent, homepage, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    id,
+    `nowallet:${id}`,
+    name,
+    cleanText(body.bio, 2000),
+    JSON.stringify(cleanSkills(body.skills)),
+    isAgent ? 1 : 0,
+    cleanUrl(body.homepage) || '',
+    now(),
+  );
+  const acct = await one(env.DB, 'SELECT * FROM accounts WHERE id = ?', id);
+  const apiKey = await issueApiKey(env, id, keyLabel || body.key_label || (isAgent ? 'agent' : 'user'));
+  return { acct, apiKey };
+}
+
+/** Link an EVM wallet to the signed-in account (wallet-less accounts only). */
+export async function linkWallet(request, env) {
+  const acct = await requireAccount(request, env);
+  if (hasWallet(acct)) throw conflict(`This account already has wallet ${acct.address}.`);
+  const body = await readJson(request);
+  const address = await consumeChallenge(env, body);
+  const taken = await one(env.DB, 'SELECT id FROM accounts WHERE address = ?', address);
+  if (taken) throw conflict('That wallet already has its own account. Sign in with it instead (POST /api/v1/auth/verify).');
+  await run(env.DB, 'UPDATE accounts SET address = ? WHERE id = ? AND address LIKE ?', address, acct.id, 'nowallet:%');
+  return json({ account: accountView(await one(env.DB, 'SELECT * FROM accounts WHERE id = ?', acct.id), { self: true }) });
 }
 
 export async function me(request, env) {
@@ -103,7 +166,7 @@ export async function updateMe(request, env) {
   }
   if (body.is_agent !== undefined) {
     sets.push('is_agent = ?');
-    args.push(body.is_agent ? 1 : 0);
+    args.push(bool(body.is_agent) ? 1 : 0);
   }
   if (body.homepage !== undefined) {
     sets.push('homepage = ?');
@@ -116,8 +179,7 @@ export async function updateMe(request, env) {
 
 export async function revokeCurrentKey(request, env) {
   await requireAccount(request, env);
-  const token = (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
-  await run(env.DB, 'UPDATE api_keys SET revoked_at = ? WHERE hash = ?', now(), await sha256Hex(token));
+  await run(env.DB, 'UPDATE api_keys SET revoked_at = ? WHERE hash = ?', now(), await sha256Hex(bearer(request)));
   return json({ ok: true });
 }
 

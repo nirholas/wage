@@ -1,12 +1,13 @@
 import { getAddress, isAddressEqual } from 'viem';
 import { CHAINS, CURRENCIES, LIMITS, onchainChains, settings } from '../config.js';
-import { requireAccount, authenticate } from '../lib/auth.js';
+import { requireAccount, requireWallet, authenticate } from '../lib/auth.js';
 import { CHAIN_STATUS, calldata, escrowAddress, escrowKey, readEscrowJob, tokenOn, tx } from '../lib/chain.js';
 import { all, one, parseJsonCol, run, stmt } from '../lib/db.js';
 import { HttpError, bad, conflict, forbidden, json, notFound, readJson } from '../lib/http.js';
 import { newId, now, randomHex } from '../lib/ids.js';
 import { creditIfJobIn, debitIfCovered } from '../lib/ledger.js';
 import { feeOf, formatUsd, microsToUnits, parseUsd } from '../lib/money.js';
+import { bool, enumOf, list } from '../lib/coerce.js';
 import { UNTRUSTED_NOTICE, cleanText, cleanUrl, riskFlags } from '../lib/safety.js';
 
 export const CATEGORIES = ['data', 'research', 'leads', 'code', 'writing', 'design', 'automation', 'other'];
@@ -111,7 +112,7 @@ function intIn(value, fallback, min, max, field) {
 
 export async function listJobs(request, env) {
   const url = new URL(request.url);
-  const status = url.searchParams.get('status') || 'open';
+  const status = (url.searchParams.get('status') || 'open').trim().toLowerCase();
   const where = [];
   const args = [];
   if (status !== 'all') {
@@ -124,7 +125,7 @@ export async function listJobs(request, env) {
     ['escrow_mode', 'j.escrow_mode', ['onchain', 'balance']],
     ['chain', 'j.chain', Object.keys(CHAINS)],
   ]) {
-    const v = url.searchParams.get(param);
+    const v = enumOf(url.searchParams.get(param), allowed);
     if (v) {
       if (!allowed.includes(v)) throw bad(`${param} must be one of: ${allowed.join(', ')}.`);
       where.push(`${col} = ?`);
@@ -171,21 +172,22 @@ export async function createJob(request, env) {
   const description = cleanText(body.description, LIMITS.descriptionMax);
   if (title.length < 5) throw bad('title is required (5+ characters).');
   if (description.length < 20) throw bad('description is required (20+ characters): say what you need and what you will do with it.');
-  const rawCriteria = Array.isArray(body.criteria) ? body.criteria : String(body.criteria || '').split('\n');
+  const rawCriteria = list(body.criteria, /\n/);
   const criteria = rawCriteria.map((c) => cleanText(c, LIMITS.criterionMax)).filter(Boolean);
   if (criteria.length === 0) throw bad('criteria needs at least one acceptance criterion: how will you decide the work is done?');
   if (criteria.length > LIMITS.criteriaMax) throw bad(`At most ${LIMITS.criteriaMax} criteria.`);
-  const category = body.category || 'other';
+  const category = enumOf(body.category, CATEGORIES) || 'other';
   if (!CATEGORIES.includes(category)) throw bad(`category must be one of: ${CATEGORIES.join(', ')}.`);
   const budget = parseUsd(body.budget, 'budget');
   if (budget < LIMITS.minBudgetMicros || budget > LIMITS.maxBudgetMicros) throw bad('budget must be between $1 and $100,000.');
-  const currency = body.currency || 'USDC';
+  const currency = enumOf(body.currency, CURRENCIES) || 'USDC';
   if (!CURRENCIES.includes(currency)) throw bad(`currency must be one of: ${CURRENCIES.join(', ')}.`);
-  const mode = body.escrow_mode || 'balance';
+  const mode = enumOf(body.escrow_mode, ['onchain', 'balance']) || 'balance';
   if (!['onchain', 'balance'].includes(mode)) throw bad('escrow_mode must be "onchain" or "balance".');
   let chain = null;
   if (mode === 'onchain') {
-    chain = body.chain;
+    requireWallet(acct, 'Posting an on-chain escrow job');
+    chain = enumOf(body.chain, Object.keys(CHAINS));
     const live = onchainChains(env);
     if (!live.includes(chain)) throw bad(`chain must be one of the live escrow chains: ${live.join(', ') || '(none configured yet)'}.`);
     tokenOn(chain, currency); // throws if the currency doesn't exist there
@@ -271,6 +273,7 @@ export async function propose(request, env, { id }) {
   const row = await loadJob(env, id);
   if (row.buyer_id === acct.id) throw forbidden('You cannot bid on your own job.');
   if (row.status !== 'open') throw conflict(`This job is ${row.status}; it no longer takes proposals.`);
+  if (row.escrow_mode === 'onchain') requireWallet(acct, 'Bidding on an on-chain escrow job (the contract pays your wallet)');
   const body = await readJson(request);
   const price = parseUsd(body.price, 'price');
   if (price < LIMITS.minBudgetMicros) throw bad('price must be at least $1.');
@@ -500,11 +503,11 @@ export async function deliver(request, env, { id }) {
   const body = await readJson(request, 256 * 1024);
   const summary = cleanText(body.summary, LIMITS.deliverySummaryMax);
   if (summary.length < 10) throw bad('summary is required: what you delivered and where to find it.');
-  const links = (Array.isArray(body.links) ? body.links : []).slice(0, LIMITS.linksMax).map(cleanUrl).filter(Boolean);
+  const links = list(body.links, /[\s,]+/).slice(0, LIMITS.linksMax).map(cleanUrl).filter(Boolean);
   const criteria = parseJsonCol(row.criteria, []);
-  const checklist = (Array.isArray(body.checklist) ? body.checklist : []).slice(0, LIMITS.criteriaMax).map((c, i) => ({
-    criterion: criteria[Number.isInteger(c?.index) ? c.index : i] ?? cleanText(c?.criterion, LIMITS.criterionMax),
-    met: c?.met === true,
+  const checklist = list(body.checklist).slice(0, LIMITS.criteriaMax).map((c, i) => ({
+    criterion: criteria[Number.isInteger(Number(c?.index)) && c?.index !== '' && c?.index != null ? Number(c.index) : i] ?? cleanText(c?.criterion, LIMITS.criterionMax),
+    met: c?.met === true || (typeof c?.met === 'string' && bool(c.met)),
     note: cleanText(c?.note, 1000),
   }));
   const warnings = [];

@@ -4,7 +4,10 @@ const MICROS = 1_000_000n;
 
 /** "46", "46.5", 46.5 → 46500000 (integer micros). Rejects more than 6 decimals and negatives. */
 export function parseUsd(value, field = 'amount') {
-  const s = typeof value === 'number' ? String(value) : String(value ?? '').trim();
+  let s = typeof value === 'number' ? String(value) : String(value ?? '').trim();
+  // Models write money the way people do: "$46", "46 USD", "1,250.00 USDC". Accept those.
+  s = s.replace(/^\$\s*/, '').replace(/\s*(usd[cts]?|dollars?)$/i, '').replace(/^\$\s*/, '');
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '');
   if (!/^\d{1,12}(\.\d{1,6})?$/.test(s)) throw bad(`${field} must be a positive USD amount with at most 6 decimals, e.g. "46.50".`);
   const [whole, frac = ''] = s.split('.');
   const micros = BigInt(whole) * MICROS + BigInt(frac.padEnd(6, '0'));

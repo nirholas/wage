@@ -1,14 +1,14 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { privateKeyToAccount } from 'viem/accounts';
 import { handle } from '../src/app.js';
 
-const MIGRATION = new URL('../migrations/0001_init.sql', import.meta.url);
+const MIGRATIONS = new URL('../migrations/', import.meta.url);
 
 /** A Cloudflare D1-compatible binding over node:sqlite (in memory). */
 export function createD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(readFileSync(MIGRATION, 'utf8'));
+  for (const f of readdirSync(MIGRATIONS).filter((n) => n.endsWith('.sql')).sort()) db.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'));
   const check = (args) => {
     for (const a of args) if (a === undefined) throw new Error('D1_TYPE_ERROR: Type undefined is not supported');
   };

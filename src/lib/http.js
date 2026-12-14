@@ -23,7 +23,9 @@ const SECURITY_HEADERS = {
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'access-control-allow-headers': 'authorization, content-type',
+  'access-control-allow-headers':
+    'authorization, content-type, x-api-key, mcp-session-id, mcp-protocol-version, last-event-id, accept',
+  'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version, www-authenticate',
   'access-control-max-age': '86400',
 };
 
@@ -55,12 +57,75 @@ export async function readJson(request, maxBytes = 64 * 1024) {
   if (len > maxBytes) throw bad(`Body too large (max ${maxBytes} bytes).`);
   const raw = await request.text();
   if (raw.length > maxBytes) throw bad(`Body too large (max ${maxBytes} bytes).`);
-  if (!raw) return {};
-  try {
-    const v = JSON.parse(raw);
-    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new Error();
-    return v;
-  } catch {
-    throw bad('Body must be a JSON object.');
+  const v = parseLenientBody(raw, request.headers.get('content-type') || '');
+  if (v === undefined) {
+    throw bad('Body must be a JSON object, e.g. {"price": "40.00"}.', {
+      hint: 'Send raw JSON (not inside a string or a code block) with Content-Type: application/json.',
+    });
   }
+  return v;
+}
+
+/**
+ * LLM tool runners send bodies in many shapes. Accept all the ones that are unambiguous:
+ * a JSON object; a JSON object wrapped in a markdown code fence; a JSON string that itself holds
+ * a JSON object (double-encoded arguments, common with OpenAI-style tool calls); a
+ * form-urlencoded body; {"arguments": "<json>"} / {"input": {...}} wrappers from tool-call
+ * envelopes. Returns undefined when the body is not one of these.
+ */
+export function parseLenientBody(raw, contentType = '') {
+  const text = String(raw ?? '').replace(/^\uFEFF/, '').trim();
+  if (!text) return {};
+  if (/application\/x-www-form-urlencoded/i.test(contentType) && !/^[{\["`]/.test(text)) {
+    return formToObject(new URLSearchParams(text));
+  }
+  const obj = parseJsonObjectLoose(text);
+  if (obj === undefined) return undefined;
+  return unwrapEnvelope(obj);
+}
+
+function formToObject(params) {
+  const out = {};
+  for (const [k, v] of params) {
+    const key = k.replace(/\[\]$/, '');
+    if (k.endsWith('[]') || key in out) out[key] = [...(Array.isArray(out[key]) ? out[key] : key in out ? [out[key]] : []), v];
+    else out[key] = v;
+  }
+  return out;
+}
+
+/** Parse text that should hold one JSON object, tolerating fences, prose around it, and double encoding. */
+export function parseJsonObjectLoose(text, depth = 0) {
+  if (depth > 2) return undefined;
+  let t = String(text).trim();
+  const fence = /^```[\w-]*\s*\n?([\s\S]*?)\n?```$/.exec(t);
+  if (fence) t = fence[1].trim();
+  let v;
+  try {
+    v = JSON.parse(t);
+  } catch {
+    // Prose around one object ("Sure! Here is the call: {...}"): take the outermost braces.
+    const a = t.indexOf('{');
+    const b = t.lastIndexOf('}');
+    if (a === -1 || b <= a || (a === 0 && b === t.length - 1)) return undefined;
+    try {
+      v = JSON.parse(t.slice(a, b + 1));
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof v === 'string') return parseJsonObjectLoose(v, depth + 1);
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  return v;
+}
+
+/** {"arguments": "{...}"} or {"input": {...}} or {"parameters": {...}} with nothing else → the inner object. */
+function unwrapEnvelope(obj) {
+  const keys = Object.keys(obj);
+  if (keys.length === 1 && ['arguments', 'args', 'input', 'parameters', 'params'].includes(keys[0])) {
+    const inner = obj[keys[0]];
+    if (typeof inner === 'string') return parseJsonObjectLoose(inner) ?? obj;
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) return inner;
+  }
+  return obj;
 }

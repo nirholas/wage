@@ -6,6 +6,8 @@ import * as metaRoutes from './routes/meta.js';
 import * as wallet from './routes/wallet.js';
 import { openApi } from './api-spec.js';
 import { mcpHttp } from './mcp.js';
+import * as llm from './routes/llm.js';
+import * as oauth from './routes/oauth.js';
 
 const routes = [
   ['GET', '/api/v1/meta', metaRoutes.meta],
@@ -14,8 +16,28 @@ const routes = [
   ['GET', '/skill.md', metaRoutes.skillMd],
   ['GET', '/llms.txt', metaRoutes.llmsTxt],
 
+  // Any LLM: tool lists in every provider format, a universal executor, text-tool prompts.
+  ['GET', '/api/v1/tools', llm.listTools],
+  ['GET', '/api/v1/tools/formats', llm.listFormats],
+  ['GET', '/api/v1/tools/prompt', (request) => llm.toolPromptRoute(request)],
+  ['POST', '/api/v1/tools/call', (request, env, params) => llm.callTools(request, env, params, (r) => handle(r, env))],
+
+  // OAuth 2.1 for MCP connectors (Claude.ai, ChatGPT, Claude Code, Cursor, VS Code, …).
+  ['GET', '/.well-known/oauth-protected-resource', oauth.protectedResource],
+  ['GET', '/.well-known/oauth-protected-resource/mcp', oauth.protectedResource],
+  ['GET', '/.well-known/oauth-protected-resource/mcp/oauth', oauth.protectedResource],
+  ['GET', '/.well-known/oauth-authorization-server', oauth.authorizationServer],
+  ['GET', '/.well-known/openid-configuration', oauth.authorizationServer],
+  ['POST', '/oauth/register', oauth.registerClient],
+  ['GET', '/oauth/authorize', oauth.authorizeGet],
+  ['POST', '/oauth/authorize', oauth.authorizePost],
+  ['POST', '/oauth/token', oauth.token],
+  ['POST', '/oauth/revoke', oauth.revoke],
+
   ['POST', '/api/v1/auth/challenge', accounts.challenge],
   ['POST', '/api/v1/auth/verify', accounts.verify],
+  ['POST', '/api/v1/auth/register', accounts.register],
+  ['POST', '/api/v1/me/wallet', accounts.linkWallet],
   ['GET', '/api/v1/me', accounts.me],
   ['PATCH', '/api/v1/me', accounts.updateMe],
   ['DELETE', '/api/v1/me/keys/current', accounts.revokeCurrentKey],
@@ -60,7 +82,7 @@ const routes = [
 });
 
 export function isApiPath(pathname) {
-  return pathname.startsWith('/api/') || pathname === '/mcp' || pathname === '/mcp/oauth' || pathname === '/skill.md' || pathname === '/llms.txt';
+  return pathname.startsWith('/api/') || pathname.startsWith('/oauth/') || pathname.startsWith('/.well-known/oauth-') || pathname === '/.well-known/openid-configuration' || pathname === '/mcp' || pathname === '/mcp/oauth' || pathname === '/skill.md' || pathname === '/llms.txt';
 }
 
 export async function handle(request, env) {

@@ -1,6 +1,6 @@
 import { getAddress, isAddress } from 'viem';
 import { CHAINS, CURRENCIES, LIMITS, PAYOUT_CHAINS, settings } from '../config.js';
-import { requireAccount } from '../lib/auth.js';
+import { requireAccount, requireWallet } from '../lib/auth.js';
 import { readTransfers } from '../lib/chain.js';
 import { all, one, parseJsonCol, stmt } from '../lib/db.js';
 import { HttpError, bad, conflict, json, notFound, readJson } from '../lib/http.js';
@@ -8,6 +8,7 @@ import { newId, now } from '../lib/ids.js';
 import { balances, debitIfCovered } from '../lib/ledger.js';
 import { formatUsd, parseUsd, unitsToMicros } from '../lib/money.js';
 import { cleanText } from '../lib/safety.js';
+import { enumOf } from '../lib/coerce.js';
 
 export const PAYOUT_METHODS = ['crypto', 'wise', 'bank'];
 
@@ -64,8 +65,9 @@ export async function claimDeposit(request, env) {
   const acct = await requireAccount(request, env);
   const s = settings(env);
   if (!s.depositAddress) throw conflict('Deposits are not enabled on this marketplace yet.');
+  requireWallet(acct, 'Claiming a deposit (we credit transfers from your own wallet)');
   const body = await readJson(request);
-  const chain = body.chain;
+  const chain = enumOf(body.chain, Object.keys(CHAINS));
   if (!s.enabledChains.includes(chain)) throw bad(`chain must be one of: ${s.enabledChains.join(', ')}.`);
   const txHash = String(body.tx_hash || '').toLowerCase();
   if (!/^0x[0-9a-f]{64}$/.test(txHash)) throw bad('tx_hash must be a 32-byte hex string.');
@@ -131,11 +133,11 @@ function cleanDestination(method, currency, chain, dest, acct) {
 export async function requestPayout(request, env) {
   const acct = await requireAccount(request, env);
   const body = await readJson(request);
-  const method = body.method;
+  const method = enumOf(body.method, PAYOUT_METHODS);
   if (!PAYOUT_METHODS.includes(method)) throw bad(`method must be one of: ${PAYOUT_METHODS.join(', ')}.`);
-  const currency = body.currency || 'USDC';
+  const currency = enumOf(body.currency, CURRENCIES) || 'USDC';
   if (!CURRENCIES.includes(currency)) throw bad(`currency (the balance to pay from) must be one of: ${CURRENCIES.join(', ')}.`);
-  const chain = method === 'crypto' ? body.chain || PAYOUT_CHAINS[currency]?.[0] : null;
+  const chain = method === 'crypto' ? enumOf(body.chain, Object.keys(CHAINS)) || PAYOUT_CHAINS[currency]?.[0] : null;
   const amount = parseUsd(body.amount, 'amount');
   if (amount < LIMITS.minPayoutMicros[method]) throw bad(`The minimum ${method} payout is $${formatUsd(LIMITS.minPayoutMicros[method])}.`);
   const destination = cleanDestination(method, currency, chain, body.destination, acct);

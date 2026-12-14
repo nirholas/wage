@@ -68,10 +68,19 @@ export async function issueApiKey(env, accountId, label = '') {
   return token;
 }
 
-function bearer(request) {
-  const h = request.headers.get('authorization') || '';
-  const m = /^Bearer\s+(\S+)$/i.exec(h);
-  return m ? m[1] : null;
+/**
+ * The caller's token. Accepts every way an LLM tool runner tends to send a key:
+ * "Authorization: Bearer <key>" (standard), "Authorization: Token <key>", a bare
+ * "Authorization: <key>", "X-API-Key: <key>" (OpenAPI apiKey schemes, many GPT/agent builders),
+ * and a stray "Bearer " inside X-API-Key. Query-string keys are deliberately not accepted:
+ * URLs end up in logs and model transcripts.
+ */
+export function bearer(request) {
+  const h = (request.headers.get('authorization') || '').trim();
+  const m = /^(?:Bearer|Token|Api-Key|ApiKey)\s+(\S+)$/i.exec(h) || /^(\S+)$/.exec(h);
+  if (m) return m[1].replace(/^["']|["']$/g, '');
+  const x = (request.headers.get('x-api-key') || '').trim().replace(/^Bearer\s+/i, '');
+  return x || null;
 }
 
 /** Returns the signed-in account, or null. */
@@ -90,6 +99,38 @@ export async function authenticate(request, env) {
   await run(env.DB, 'UPDATE api_keys SET last_used_at = ? WHERE hash = ? AND (last_used_at IS NULL OR last_used_at < ?)', now(), hash, now() - 60);
   return row;
 }
+
+/** True when the account has a real EVM wallet (wallet-less accounts use 'nowallet:<id>'). */
+export const hasWallet = (acct) => /^0x[0-9a-f]{40}$/i.test(acct?.address || '');
+
+export function requireWallet(acct, why) {
+  if (hasWallet(acct)) return;
+  throw new HttpError(409, 'wallet_required', `${why} needs a linked EVM wallet.`, {
+    hint: 'Link one: POST /api/v1/auth/challenge {"address"}, sign the message, then POST /api/v1/me/wallet {"address", "nonce", "signature"}. Or use balance-mode escrow, which needs no wallet.',
+  });
+}
+
+/**
+ * Fixed-window counter in D1. Returns true when the call is allowed. Used for unauthenticated
+ * writes only (registration, OAuth client registration), so the extra write is cheap.
+ */
+export async function rateLimit(env, name, key, limit, windowSeconds) {
+  const t = now();
+  const bucket = `${name}:${key}:${Math.floor(t / windowSeconds)}`;
+  await run(env.DB, 'DELETE FROM rate_limits WHERE expires_at < ?', t);
+  await run(
+    env.DB,
+    `INSERT INTO rate_limits (bucket, count, expires_at) VALUES (?, 1, ?)
+     ON CONFLICT(bucket) DO UPDATE SET count = count + 1`,
+    bucket,
+    t + windowSeconds,
+  );
+  const row = await one(env.DB, 'SELECT count FROM rate_limits WHERE bucket = ?', bucket);
+  return (row?.count ?? 0) <= limit;
+}
+
+export const clientIp = (request) =>
+  request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || (request.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
 
 export async function requireAccount(request, env) {
   const acct = await authenticate(request, env);

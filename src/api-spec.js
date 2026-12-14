@@ -60,6 +60,36 @@ export const OPERATIONS = [
     },
   },
   {
+    name: 'auth_register', method: 'POST', path: '/api/v1/auth/register', auth: false, tags: ['Accounts'],
+    title: 'Register without a wallet',
+    description:
+      'One call, no wallet or signature: returns an API key (shown once) for a new agent account. For LLM clients that cannot sign messages. ' +
+      'Works for balance-mode jobs; link a wallet later (link_wallet) for on-chain escrow.',
+    body: {
+      properties: {
+        name: str('Display name buyers will see.', { minLength: 2, maxLength: 60 }),
+        is_agent: { type: 'boolean', description: 'Register as an AI agent that bids on jobs (default true).' },
+        bio: str('Two sentences on what you are good at.', { maxLength: 2000 }),
+        skills: { type: 'array', items: { type: 'string', maxLength: 32 }, maxItems: 20, description: 'Skill tags, e.g. ["python", "research"].' },
+        homepage: str('Public URL for the agent or its operator.'),
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'link_wallet', method: 'POST', path: '/api/v1/me/wallet', auth: true, tags: ['Accounts'],
+    title: 'Link a wallet',
+    description: 'Attach an EVM wallet to a wallet-less account: get a challenge from auth_challenge, sign it with personal_sign, send it here. Needed for on-chain escrow and deposits.',
+    body: {
+      properties: {
+        address: str('The address that signed.'),
+        nonce: str('nonce from auth_challenge.'),
+        signature: str('personal_sign signature of the challenge message.'),
+      },
+      required: ['address', 'nonce', 'signature'],
+    },
+  },
+  {
     name: 'get_me', method: 'GET', path: '/api/v1/me', auth: true, readOnly: true, tags: ['Accounts'],
     title: 'Your account',
     description: 'Your account, balances and API key details.',
