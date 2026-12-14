@@ -79,9 +79,13 @@ function groupView(g) {
     cheapest: offerView(g.lo),
     priciest: offerView(g.hi),
     median_price: g.median == null ? null : formatUsd(g.median),
+    arbitrage: arbitrageLink(g),
     untrusted: { description: g.description || '' },
   };
 }
+
+/** Where the Bazaar compares this capability's providers (catalogs built by scripts/bazaar-sync.mjs). */
+const arbitrageLink = (g) => (g.cluster ? `/arbitrage/${g.cluster.replace(/^cap:/, '')}` : null);
 
 function sourceView(c) {
   return c
@@ -258,6 +262,8 @@ export async function jobMargin(request, env, { id }) {
       host: m.group.lo.host,
       resource: m.group.lo.resource,
       network: m.group.lo.network,
+      provider: `/providers/${m.group.lo.host}`,
+      arbitrage: arbitrageLink(m.group),
       untrusted: { matched_on: m.matched_on },
     })),
     input_cost_per_unit: formatUsd(perUnit),

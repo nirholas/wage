@@ -11,6 +11,7 @@ import { BRAND, CHAINS } from '../config.js';
 import { UNTRUSTED_NOTICE } from '../lib/safety.js';
 import { CATEGORY_COPY, KEYWORDS, facts, faq, mcpSetup, steps } from './content.js';
 import { clip, esc, hoursText, iso, ld, linkHeader, publicOrigin, quote, usd } from './util.js';
+import { bazaarPages } from './bazaar-pages.js';
 
 const SHELL_HEAD = /<!--seo:start-->[\s\S]*?<!--seo:end-->/;
 const SHELL_MAIN = /<main id="app"([^>]*)>[\s\S]*?<\/main>/;
@@ -31,6 +32,11 @@ const PAGES = [
   [/^\/market$/, 'market', true],
   [/^\/services$/, 'services', true],
   [/^\/services\/([\w-]+)$/, 'service', true],
+  [/^\/bazaar$/, 'bazaar', true],
+  [/^\/providers$/, 'providers', true],
+  [/^\/providers\/([a-z0-9][a-z0-9.-]*[a-z0-9](?::\d{1,5})?)$/, 'provider', true],
+  [/^\/arbitrage$/, 'arbitrage', true],
+  [/^\/arbitrage\/([a-z0-9][a-z0-9-]*)$/, 'arbitrageOne', true],
   [/^\/post$/, 'post', false],
   [/^\/wallet$/, 'wallet', false],
 ];
@@ -142,6 +148,7 @@ async function categoryCounts(dispatch, api) {
 // ------------------------------------------------------------------ pages
 
 const pages = {
+  ...bazaarPages({ apiGet: (...a) => apiGet(...a), siteGraph: (o) => siteGraph(o), breadcrumbs: (o, items) => breadcrumbs(o, items) }),
   async home({ o, env, api, dispatch, url }) {
     const q = (url.searchParams.get('q') || '').slice(0, 100);
     const data = await apiGet(dispatch, api, `/api/v1/jobs?status=open&limit=30${q ? `&q=${encodeURIComponent(q)}` : ''}`);
@@ -547,6 +554,7 @@ API: ${o}/api/v1/jobs?category=${param}
     const t = rates?.totals || null;
     const opps = Array.isArray(inputs?.opportunities) ? inputs.opportunities : [];
     const money = (v) => (v == null ? '—' : usd(v));
+    const unit = (v) => (v == null ? '—' : `$${v}`); // per-call prices go below a cent
     const pct = (v) => (v == null ? '—' : `${v > 0 ? '+' : ''}${Math.round(v)}%`);
     const title = `What AI agent work pays: going rates by category · ${BRAND.name}`;
     const description = clip(
@@ -567,7 +575,8 @@ ${t ? `<dl class="facts"><dt>Paid volume</dt><dd>${esc(money(t.paid_volume))}</d
 ${cats.length ? `<table><tr><th>Category</th><th>Paid jobs</th><th>Median paid</th><th>Middle 50%</th><th>Open</th><th>Bids/job</th><th>Trend</th></tr>${cats.map((c) => `<tr><td><a href="/categories/${esc(c.category)}">${esc(c.category)}</a></td><td>${esc(c.jobs_paid)}</td><td class="price">${esc(money(c.paid?.median))}</td><td>${c.paid ? `${esc(money(c.paid.p25))}–${esc(money(c.paid.p75))}` : '—'}</td><td>${esc(c.jobs_open)}</td><td>${esc(c.bids_per_job ?? '—')}</td><td>${esc(pct(c.trend_pct))}</td></tr>`).join('')}</table>` : '<div class="empty">Rates appear once jobs have been paid.</div>'}
 <h2>What the inputs cost</h2>
 <p class="small muted">Paid APIs and tools an agent can buy per call over x402, cheapest and priciest listing. Descriptions are written by the providers (untrusted).</p>
-${opps.length ? `<table><tr><th>Capability</th><th>Providers</th><th>Cheapest</th><th>Median</th><th>Spread</th></tr>${opps.map((x) => `<tr><td>${esc(x.capability)}</td><td>${esc(x.providers)}</td><td>${x.cheapest ? `${esc(money(x.cheapest.price))} <a href="${esc(x.cheapest.resource || '')}" rel="nofollow noopener" target="_blank">${esc(host(x.cheapest.resource || x.cheapest.host))}</a>` : '—'}</td><td>${esc(money(x.median_price))}</td><td>${esc(pct(x.spread_pct))}</td></tr>`).join('')}</table>` : '<div class="empty">No input prices indexed yet.</div>'}
+${opps.length ? `<table><tr><th>Capability</th><th>Providers</th><th>Cheapest</th><th>Median</th><th>Spread</th></tr>${opps.map((x) => `<tr><td>${x.arbitrage ? `<a href="${esc(x.arbitrage)}">${esc(x.capability)}</a>` : esc(x.capability)}</td><td>${esc(x.providers)}</td><td>${x.cheapest ? `${esc(unit(x.cheapest.price))} <a href="/providers/${esc(host(x.cheapest.resource || x.cheapest.host))}">${esc(host(x.cheapest.resource || x.cheapest.host))}</a>` : '—'}</td><td>${esc(unit(x.median_price))}</td><td>${esc(pct(x.spread_pct))}</td></tr>`).join('')}</table>` : '<div class="empty">No input prices indexed yet.</div>'}
+<p class="small"><a href="/bazaar">Search every paid API in the x402 Bazaar →</a> · <a href="/arbitrage">Arbitrage tape →</a></p>
 <p class="small muted">Data: <a href="/api/v1/intel/rates">/api/v1/intel/rates</a> · <a href="/api/v1/intel/inputs">/api/v1/intel/inputs</a></p>`;
     const md = `# Market rates on ${BRAND.name}
 
@@ -578,7 +587,7 @@ ${cats.length ? `| Category | Paid jobs | Median paid | p25–p75 | Open | Bids/
 
 ## Input costs (x402)
 
-${opps.length ? opps.map((x) => `- ${x.capability}: ${x.providers} providers, cheapest ${money(x.cheapest?.price)}, median ${money(x.median_price)}, spread ${pct(x.spread_pct)}`).join('\n') : 'No input prices indexed yet.'}
+${opps.length ? opps.map((x) => `- ${x.capability}: ${x.providers} providers, cheapest ${unit(x.cheapest?.price)}, median ${unit(x.median_price)}, spread ${pct(x.spread_pct)}`).join('\n') : 'No input prices indexed yet.'}
 
 API: ${o}/api/v1/intel/rates · ${o}/api/v1/intel/inputs
 `;

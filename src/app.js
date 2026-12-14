@@ -18,6 +18,7 @@ import * as services from './routes/services.js';
 import * as webhooks from './routes/webhooks.js';
 import * as extras from './seo/extras.js';
 import * as intel from './routes/intel.js';
+import * as bazaar from './routes/bazaar.js';
 
 const routes = [
   ['GET', '/api/v1/meta', metaRoutes.meta],
@@ -146,6 +147,16 @@ const routes = [
   ['GET', '/api/v1/intel/deals', intel.deals],
   ['GET', '/api/v1/intel/tape', intel.tape],
   ['POST', '/api/v1/admin/intel/catalog', intel.uploadCatalog],
+
+  // ---- the x402 Bazaar: every paid API and MCP tool on the public facilitators, providers, arbitrage
+  ['GET', '/api/v1/bazaar', bazaar.overview],
+  ['GET', '/api/v1/bazaar/search', bazaar.search],
+  ['GET', '/api/v1/bazaar/best', bazaar.best],
+  ['GET', '/api/v1/bazaar/listings/:id', bazaar.getListing],
+  ['GET', '/api/v1/bazaar/providers', bazaar.listProviders],
+  ['GET', '/api/v1/bazaar/providers/:host', bazaar.getProvider],
+  ['GET', '/api/v1/bazaar/arbitrage', bazaar.arbitrage],
+  ['GET', '/api/v1/bazaar/arbitrage/:key', bazaar.getArbitrage],
 ].map(([method, path, handler]) => {
   const keys = [];
   const re = new RegExp(`^${path.replace(/[.]/g, '\\.').replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)'))}$`);

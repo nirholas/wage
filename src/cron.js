@@ -2,6 +2,7 @@ import { all, run } from './lib/db.js';
 import { now } from './lib/ids.js';
 import { deliverDue, pruneEvents } from './lib/webhooks.js';
 import { runRecurring } from './routes/recurring.js';
+import { probeDue, rollupReliability } from './lib/probe.js';
 import { loadJob, settleToAgent, syncRow } from './routes/jobs.js';
 
 /**
@@ -12,6 +13,8 @@ import { loadJob, settleToAgent, syncRow } from './routes/jobs.js';
  *    (the same rule the contract's claim() enforces on-chain)
  *  - recurring jobs that are due
  *  - on-chain escrow: re-read active jobs so the board reflects the contract (every 10 minutes)
+ *  - x402 Bazaar: probe a few due endpoints (BAZAAR_PROBES a minute, default 6; 0 turns it off)
+ *    and roll reliability up per provider (hourly)
  *  - housekeeping: expired challenges, old events and delivered webhooks (hourly)
  */
 export async function runCron(env, { minute = new Date().getUTCMinutes() } = {}) {
@@ -53,6 +56,10 @@ export async function runCron(env, { minute = new Date().getUTCMinutes() } = {})
       }
     }
   }
+
+  const probes = Number.parseInt(env.BAZAAR_PROBES ?? '6', 10);
+  report.bazaar = await probeDue(env, { limit: Number.isFinite(probes) ? Math.min(20, Math.max(0, probes)) : 6 }).catch((e) => ({ error: String(e?.message || e) }));
+  if (minute === 30) report.reliability = await rollupReliability(env).catch((e) => ({ error: String(e?.message || e) }));
 
   if (minute === 0) {
     await run(env.DB, 'DELETE FROM challenges WHERE expires_at < ?', t);

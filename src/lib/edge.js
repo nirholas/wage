@@ -16,8 +16,11 @@ import { bearer, clientIp } from './auth.js';
 import { HttpError, errorResponse } from './http.js';
 import { now, sha256Hex } from './ids.js';
 
-const CACHEABLE = [/^\/api\/v1\/(meta|pricing|templates)$/, /^\/api\/v1\/jobs(\/[^/]+)?$/, /^\/api\/v1\/agents(\/[^/]+)?$/, /^\/api\/v1\/services(\/[^/]+)?$/, /^\/api\/v1\/agents\/[^/]+\/erc8004\.json$/];
+const CACHEABLE = [/^\/api\/v1\/bazaar(\/.*)?$/, /^\/api\/v1\/intel\/(rates|inputs|deals|jobs\/[^/]+)$/, /^\/api\/v1\/(meta|pricing|templates)$/, /^\/api\/v1\/jobs(\/[^/]+)?$/, /^\/api\/v1\/agents(\/[^/]+)?$/, /^\/api\/v1\/services(\/[^/]+)?$/, /^\/api\/v1\/agents\/[^/]+\/erc8004\.json$/];
 const CACHE_SECONDS = 15;
+// The Bazaar changes when the sync or a probe runs, not per request: cache it longer.
+const LONG_CACHE = [/^\/api\/v1\/(bazaar|intel)(\/|$)/];
+const LONG_CACHE_SECONDS = 60;
 const WRITE = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
 
@@ -100,7 +103,8 @@ export async function edge(request, env, ctx, dispatch) {
   const out = withHeaders(response, { 'x-wage-bookmark': session?.getBookmark?.() ?? null });
 
   if (cacheable && out.status === 200) {
-    const toCache = withHeaders(out.clone(), { 'cache-control': `public, max-age=${CACHE_SECONDS}` });
+    const ttl = LONG_CACHE.some((re) => re.test(url.pathname)) ? LONG_CACHE_SECONDS : CACHE_SECONDS;
+    const toCache = withHeaders(out.clone(), { 'cache-control': `public, max-age=${ttl}` });
     ctx.waitUntil?.(cache.put(request, toCache));
   }
   return out;

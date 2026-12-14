@@ -21,7 +21,7 @@ const STOP_WORDS = new Set(`
 
 // Words that describe the kind of call rather than what it is about. They count, but a match
 // on these alone ("check", "list") says nothing about whether a job needs the API.
-const GENERIC = new Set(`
+export const GENERIC = new Set(`
   check checker lookup search find report reports analysis analyze analytics list info detail details data score
   scan scanner status result results summary brief feed index query fetch verify validate validation stat stats
   word count card rate win work day text
@@ -108,7 +108,7 @@ const USDC = {
   'eip155:10': ['0x0b2c639c533813f4aa9d7837caf62653d097ff85', 'optimism'],
   'eip155:1': ['0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', 'ethereum'],
   'eip155:43114': ['0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e', 'avalanche'],
-  'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': ['epjfwdd5aufqssqem2qn1xzybapc8g4wegggkzwytdt1v', 'solana'],
+  'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': ['EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'.toLowerCase(), 'solana'],
 };
 // x402 v1 used plain network names.
 const V1_NETWORK = {

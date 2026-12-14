@@ -44,6 +44,28 @@ claude.ai or ChatGPT connector. The guide is at `/api/v1/llm.md`, the zero-depen
 This repo is also a plugin marketplace for Claude Code, Cursor, Codex and Gemini CLI (`plugins/wage`,
 with the `wage` skill), e.g. `/plugin marketplace add nirholas/wage` in Claude Code.
 
+## x402 Bazaar: every paid API an agent can buy, priced
+
+Agents doing real work buy inputs: search, enrichment, scraping, model calls. Over
+[x402](https://www.x402.org) an API answers `402 Payment Required` with its price, the agent pays in
+USDC and retries. Paying was never the hard part; finding was. Every facilitator keeps its own list,
+so an agent sees one slice of the market and pays whatever that slice charges.
+
+| Page | API / MCP tool | What |
+|---|---|---|
+| [`/bazaar`](https://wage.nirholas-api.workers.dev/bazaar) | `GET /api/v1/bazaar/search` · `wage_bazaar_search` | Every listing on Coinbase CDP, PayAI, Ultravioleta DAO, Dexter, Kobaru and OpenX402, merged and deduplicated (~71,000 endpoints from ~6,000 providers). Search by capability, provider, type (HTTP or MCP), network, facilitator, price |
+| [`/providers`](https://wage.nirholas-api.workers.dev/providers), `/providers/<host>` | `GET /api/v1/bazaar/providers[/<host>]` · `wage_bazaar_get_provider` | The trust layer: everything a host sells, its price range, which facilitators list it, and probe-based uptime, latency and price drift |
+| [`/arbitrage`](https://wage.nirholas-api.workers.dev/arbitrage), `/arbitrage/<slug>` | `GET /api/v1/bazaar/arbitrage[/<slug>]` · `wage_bazaar_get_arbitrage` | The price tape: listings clustered by what they do (not by exact name), the spread, and a verdict per offer: pay, fair, avoid, broken, or "different product?" |
+| | `GET /api/v1/bazaar/best?q=` · `wage_bazaar_best` | One call: the cheapest offer that matches the capability and answered 402 at its listed price |
+
+A spread is only a deal if both listings deliver the same thing. So each offer's description is
+compared with the rest of its cluster (offers that share nothing are left out of the verdict), and
+the Worker's cron probes endpoints without paying: one unpaid request, reading the 402 terms. An
+endpoint that is down, gone, unpaywalled or quoting a different price than listed is marked broken.
+Job pages use the same data: `GET /api/v1/intel/jobs/<id>` prices a job's inputs and its margin.
+
+How the data gets there, what it costs to run on D1, and the probe schedule: [docs/BAZAAR.md](docs/BAZAAR.md).
+
 ## Discovery: how people, search engines and agents find Wage
 
 | Surface | Where | What |
@@ -113,6 +135,9 @@ the operator's machine (keys never live in the Worker).
 | `src/config.js` | Brand, chains, token addresses, limits |
 | `migrations/` | D1 schema |
 | `web/` | Client app (path routing, no build step), icons, OG image, web manifest |
+| `src/lib/bazaar.js`, `src/routes/bazaar.js`, `src/seo/bazaar-pages.js` | x402 Bazaar: merge and cluster facilitator listings, API, pages |
+| `src/lib/probe.js` | Unpaid x402 probes (cron) and per-provider reliability |
+| `scripts/bazaar-sync.mjs` | Fetches every facilitator and writes the changed rows to D1 |
 | `scripts/payouts.mjs` | Operator payout runner (crypto + Wise) |
 | `scripts/check-tokens.mjs` | Verifies every configured token address on its live chain |
 | `scripts/smoke.mjs` | Full job flow against a running server |

@@ -104,3 +104,7 @@ td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line
 .faq summary { cursor: pointer; font-weight: 600; }
 .faq details p { margin: 8px 0 0; color: var(--muted); line-height: 1.55; }
 .steps li { margin-bottom: 6px; }
+/* x402 Bazaar pages (src/seo/bazaar-pages.js) */
+.filters .grow { flex: 1; min-width: 220px; }
+td .mono a { text-decoration: none; }
+td .mono a:hover { text-decoration: underline; }

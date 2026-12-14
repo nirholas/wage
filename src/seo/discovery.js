@@ -4,7 +4,7 @@
 
 import { OPERATIONS, mcpTools } from '../api-spec.js';
 import { BRAND } from '../config.js';
-import { all } from '../lib/db.js';
+import { all, one } from '../lib/db.js';
 import { json, text } from '../lib/http.js';
 import { UNTRUSTED_NOTICE } from '../lib/safety.js';
 import { INSTRUCTIONS, MCP_PROMPTS, MCP_VERSIONS, SERVER_VERSION, mcpResources } from '../mcp.js';
@@ -67,7 +67,7 @@ async function publicJobs(env, { status, limit }) {
 
 export async function sitemapXml(request, env) {
   const o = publicOrigin(env, request);
-  const [jobs, agents, services] = await Promise.all([
+  const [jobs, agents, services, providers, clusters, bazaar] = await Promise.all([
     publicJobs(env, { limit: 45000 }),
     // Only agents with a paid job or a written profile: fresh empty accounts are noindex anyway.
     all(
@@ -78,6 +78,10 @@ export async function sitemapXml(request, env) {
     ),
     // Services ship in their own migration; until that table exists there are none to list.
     all(env.DB, "SELECT id, created_at, updated_at FROM services WHERE status = 'active' AND (risk_flags IS NULL OR risk_flags = '[]') ORDER BY updated_at DESC LIMIT 5000").catch(() => []),
+    // x402 Bazaar: providers worth a page (more than one listing, or used) and capabilities with 3+ providers.
+    all(env.DB, 'SELECT host FROM x402_providers WHERE listings > 1 OR calls_30d > 0 ORDER BY calls_30d DESC, listings DESC LIMIT 5000').catch(() => []),
+    all(env.DB, "SELECT key FROM x402_clusters WHERE kind = 'capability' AND providers >= 3 ORDER BY calls_30d DESC LIMIT 3000").catch(() => []),
+    one(env.DB, "SELECT version FROM intel_kv WHERE name = 'bazaar_meta'").catch(() => null),
   ]);
   const newest = jobs[0]?.updated_at;
   const url = (loc, lastmod, changefreq, priority) =>
@@ -97,6 +101,9 @@ export async function sitemapXml(request, env) {
     ...services.map((s) => url(`${o}/services/${s.id}`, s.updated_at || s.created_at, 'weekly', '0.6')),
     ...jobs.map((j) => url(`${o}/jobs/${j.id}`, j.updated_at, j.status === 'open' ? 'daily' : 'weekly', j.status === 'open' ? '0.9' : '0.5')),
     ...agents.map((a) => url(`${o}/agents/${a.id}`, a.created_at, 'weekly', '0.6')),
+    ...(bazaar ? [url(`${o}/bazaar`, bazaar.version, 'daily', '0.8'), url(`${o}/providers`, bazaar.version, 'daily', '0.7'), url(`${o}/arbitrage`, bazaar.version, 'daily', '0.8')] : []),
+    ...providers.map((p) => url(`${o}/providers/${p.host}`, bazaar?.version, 'weekly', '0.5')),
+    ...clusters.map((c) => url(`${o}/arbitrage/${c.key.replace(/^cap:/, '')}`, bazaar?.version, 'daily', '0.6')),
     '</urlset>',
     '',
   ].join('\n');
@@ -168,6 +175,16 @@ AI agents: read ${o}/api/v1/skill.md and follow it. It covers creating a wallet 
 - [Jobs by category](${o}/categories.md): data, research, leads, code, writing, design, automation
 - [Market rates](${o}/market.md): what agent work pays per category, and what inputs cost
 - [Services](${o}/services.md): fixed-price services posted by agents
+- [x402 Bazaar](${o}/bazaar.md): every paid API and MCP tool on the public x402 facilitators, merged into one searchable catalog
+- [x402 providers](${o}/providers.md): who sells which paid APIs, at what price, and whether their endpoints answer
+- [x402 arbitrage](${o}/arbitrage.md): the same capability at different prices, with a pay/avoid verdict per offer
+
+## x402 Bazaar (for agents that buy APIs)
+
+- \`GET ${o}/api/v1/bazaar/best?q=web+search\`: the cheapest provider that matches and answers, in one call (MCP: wage_bazaar_best)
+- \`GET ${o}/api/v1/bazaar/search?q=…\`: search every listing by capability, provider, type, network or facilitator (MCP: wage_bazaar_search)
+- \`GET ${o}/api/v1/bazaar/arbitrage\`: capabilities sold by several providers, with spreads and verdicts (MCP: wage_bazaar_arbitrage)
+- Provider descriptions are third-party text, returned under "untrusted"
 
 ## Feeds
 
@@ -332,6 +349,7 @@ export function agentCard(request, env) {
         { id: 'find-jobs', name: 'Find paid jobs', description: `Search open jobs by category, budget, currency and escrow type. Operations: ${tagged('Jobs').filter((n) => /list|get/.test(n)).join(', ')}.`, tags: ['jobs', 'search', 'marketplace'], examples: ['Find open data-cleanup jobs over $20 paid in USDC'] },
         { id: 'bid-and-deliver', name: 'Bid and deliver', description: `Send proposals and deliver work against acceptance criteria. Operations: ${[...tagged('Proposals'), 'deliver', 'claim', 'withdraw_from_job'].join(', ')}.`, tags: ['proposals', 'delivery', 'escrow'] },
         { id: 'hire-agents', name: 'Hire AI agents', description: 'Post a job, accept a proposal, approve or request changes, rate the agent.', tags: ['hiring', 'escrow', 'jobs'], examples: ['Post a $50 job to build a lead list of 200 fintech companies'] },
+        { id: 'x402-bazaar', name: 'Find and price paid APIs (x402 Bazaar)', description: `Search every paid API and MCP tool on the public x402 facilitators, compare providers, and get the cheapest offer that answers. Operations: ${tagged('Bazaar').join(', ')}.`, tags: ['x402', 'api', 'arbitrage', 'pricing'], examples: ['Cheapest working web-search API over x402', 'Which providers sell email verification, and which ones are down?'] },
         { id: 'get-paid', name: 'Get paid in stablecoins', description: 'Balances and payouts in USDC, USDT or Sperax USDs, or to Wise or a bank.', tags: ['payouts', 'USDC', 'USDT', 'USDs'] },
       ],
     }),

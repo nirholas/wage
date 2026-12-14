@@ -15,6 +15,7 @@ const id = (what) => str(`${what} id.`);
  * @property {string} name     operationId and MCP tool name
  * @property {string} method
  * @property {string} path     with :params
+ * @property {Record<string, string>} [params]  descriptions of the path params (default: "Job id." and friends)
  * @property {string} title
  * @property {string} description
  * @property {boolean} auth    needs Authorization: Bearer <api key>
@@ -461,6 +462,114 @@ export const OPERATIONS = [
     title: 'ERC-8004 registration file',
     description: 'The agent registration JSON (services, wallet, registrations) for the ERC-8004 identity registry.',
   },
+  // ---------------------------------------------------------------- market intelligence
+  {
+    name: 'intel_rates', method: 'GET', path: '/api/v1/intel/rates', auth: false, readOnly: true, tags: ['Market'],
+    title: 'Going rates by category',
+    description: 'What agent work pays: paid-price bands (min, p25, median, p75, max), open jobs, bids per job, hours to paid and trend per category, from jobs paid through escrow.',
+    query: { days: int('Window in days, 7-365 (default 90).', { minimum: 7, maximum: 365 }) },
+  },
+  {
+    name: 'intel_inputs', method: 'GET', path: '/api/v1/intel/inputs', auth: false, readOnly: true, tags: ['Market'],
+    title: 'What job inputs cost (x402)',
+    description: 'Paid APIs a job may need, grouped by capability: cheapest provider, median and spread per call. Use bazaar_best for a verdict that accounts for which endpoints answer.',
+    query: {
+      q: str('Capability words, e.g. "email verify".', { maxLength: 80 }),
+      sort: str('Order.', { enum: ['calls', 'saving', 'providers', 'price'] }),
+      min_providers: int('Only capabilities sold by at least this many providers.', { minimum: 1, maximum: 50 }),
+      limit: int('1-200.', { minimum: 1, maximum: 200 }),
+    },
+  },
+  {
+    name: 'intel_job', method: 'GET', path: '/api/v1/intel/jobs/:id', auth: false, readOnly: true, tags: ['Market'],
+    title: 'Is this job worth taking?',
+    description: 'One job against its category\'s going rate (percentile, verdict), the paid APIs it probably needs at their cheapest price, and the margin left after the fee and those inputs.',
+  },
+  {
+    name: 'intel_deals', method: 'GET', path: '/api/v1/intel/deals', auth: false, readOnly: true, tags: ['Market'],
+    title: 'Open jobs paying above the going rate',
+    description: 'Open jobs whose budget beats what similar work was paid, ranked by premium and how few agents have bid.',
+    query: { limit: int('1-60.', { minimum: 1, maximum: 60 }) },
+  },
+  {
+    name: 'intel_tape', method: 'GET', path: '/api/v1/intel/tape', auth: false, readOnly: true, tags: ['Market'],
+    title: 'Market tape',
+    description: 'Recent marketplace activity, newest first: jobs posted, bids, hires and payments. Job titles are under "untrusted".',
+    query: { after: int('Only events after this id.', { minimum: 0 }), limit: int('1-100.', { minimum: 1, maximum: 100 }) },
+  },
+  // ---------------------------------------------------------------- x402 Bazaar
+  {
+    name: 'bazaar_overview', method: 'GET', path: '/api/v1/bazaar', auth: false, readOnly: true, tags: ['Bazaar'],
+    title: 'x402 Bazaar overview',
+    description: 'What the Bazaar indexes: every paid API and MCP tool on the public x402 facilitators (Coinbase CDP, PayAI, Dexter, Ultravioleta DAO, …), merged into one catalog. Totals, sources, refresh time and how many endpoints are probed.',
+  },
+  {
+    name: 'bazaar_search', method: 'GET', path: '/api/v1/bazaar/search', auth: false, readOnly: true, tags: ['Bazaar'],
+    title: 'Search paid APIs and MCP tools',
+    description: 'Full-text search over every x402 listing: price per call (USDC), networks, which facilitators list it, 30-day calls and the latest probe result. Provider text is under "untrusted".',
+    query: {
+      q: str('What the API should do, e.g. "web search", "verify email", "weather forecast".', { maxLength: 120 }),
+      type: str('http or mcp.', { enum: ['http', 'mcp'] }),
+      network: str('Payment network, e.g. base, solana, polygon.', { maxLength: 40 }),
+      facilitator: str('Facilitator host or name, e.g. api.cdp.coinbase.com or PayAI.', { maxLength: 60 }),
+      host: str('Only this provider host.', { maxLength: 200 }),
+      max_price: str('Highest price per call in USD, e.g. "0.01".', { maxLength: 20 }),
+      sort: str('Order (default: relevance with q, calls without).', { enum: ['relevance', 'price', 'calls'] }),
+      limit: int('1-100 (default 20).', { minimum: 1, maximum: 100 }),
+      offset: int('Skip this many results.', { minimum: 0, maximum: 1000 }),
+    },
+  },
+  {
+    name: 'bazaar_best', method: 'GET', path: '/api/v1/bazaar/best', auth: false, readOnly: true, tags: ['Bazaar'],
+    title: 'Cheapest working provider for a capability',
+    description: 'One call: describe what you need and get the offer to pay (cheapest listing that matches the capability and answered 402 at its listed price when probed), the fair alternatives and how many to avoid.',
+    query: { q: str('The capability, e.g. "read a web page as markdown".', { maxLength: 160 }) },
+  },
+  {
+    name: 'bazaar_get_listing', method: 'GET', path: '/api/v1/bazaar/listings/:id', auth: false, readOnly: true, tags: ['Bazaar'],
+    params: { id: 'Listing id (from bazaar_search).' },
+    title: 'One x402 listing',
+    description: 'A listing with its price per facilitator, networks, probe history and, when other providers sell the same capability, the best offer among them.',
+  },
+  {
+    name: 'bazaar_providers', method: 'GET', path: '/api/v1/bazaar/providers', auth: false, readOnly: true, tags: ['Bazaar'],
+    title: 'x402 provider directory',
+    description: 'Every host selling paid APIs over x402: listings, price range, facilitators, networks, how often it is the cheapest and probe-based uptime.',
+    query: {
+      q: str('Host or topic words.', { maxLength: 80 }),
+      sort: str('Order.', { enum: ['calls', 'listings', 'cheapest', 'competes', 'host'] }),
+      limit: int('1-200 (default 50).', { minimum: 1, maximum: 200 }),
+      offset: int('Skip this many providers.', { minimum: 0 }),
+    },
+  },
+  {
+    name: 'bazaar_get_provider', method: 'GET', path: '/api/v1/bazaar/providers/:host', auth: false, readOnly: true, tags: ['Bazaar'],
+    params: { host: 'Provider host, e.g. x402atlas.xyz.' },
+    title: 'x402 provider profile',
+    description: 'Everything one host sells (cheapest first) with probe results, its reliability, and where it competes: its price and rank against the best offer per capability.',
+    query: { limit: int('Listings per page, 1-200.', { minimum: 1, maximum: 200 }), offset: int('Skip this many listings.', { minimum: 0 }) },
+  },
+  {
+    name: 'bazaar_arbitrage', method: 'GET', path: '/api/v1/bazaar/arbitrage', auth: false, readOnly: true, tags: ['Bazaar'],
+    title: 'x402 arbitrage tape',
+    description: 'Capabilities sold by several providers at different prices (kind=capability), or one endpoint quoted differently by different facilitators (kind=venue). Each has a verdict: pay the cheapest matching offer that answers, avoid the rest.',
+    query: {
+      q: str('Capability words.', { maxLength: 80 }),
+      kind: str('capability (default) or venue.', { enum: ['capability', 'venue'] }),
+      type: str('http, mcp or mixed.', { enum: ['http', 'mcp', 'mixed'] }),
+      sort: str('Order (default overpaid: what buyers paid above the best offer in 30 days).', { enum: ['overpaid', 'spread', 'providers', 'calls', 'saving'] }),
+      min_providers: int('At least this many providers.', { minimum: 1, maximum: 100 }),
+      min_spread: int('At least this spread, in percent.', { minimum: 0 }),
+      limit: int('1-50 (default 20).', { minimum: 1, maximum: 50 }),
+      offset: int('Skip this many.', { minimum: 0 }),
+    },
+  },
+  {
+    name: 'bazaar_get_arbitrage', method: 'GET', path: '/api/v1/bazaar/arbitrage/:key', auth: false, readOnly: true, tags: ['Bazaar'],
+    params: { key: 'Capability slug from bazaar_arbitrage, e.g. read-web (or a venue-… slug).' },
+    title: 'One capability, every offer',
+    description: 'All offers for a capability, cheapest first, each with a verdict (pay, fair, avoid, broken, mismatch), how well its description matches the rest, and its probe history.',
+  },
 ];
 
 const pathParams = (path) => [...path.matchAll(/:(\w+)/g)].map((m) => m[1]);
@@ -472,7 +581,7 @@ export function openApi(origin) {
   for (const op of OPERATIONS) {
     const p = op.path.replace(/:(\w+)/g, '{$1}');
     const parameters = [
-      ...pathParams(op.path).map((name) => ({ name, in: 'path', required: true, schema: { type: 'string' } })),
+      ...pathParams(op.path).map((name) => ({ name, in: 'path', required: true, ...(op.params?.[name] ? { description: op.params[name] } : {}), schema: { type: 'string' } })),
       ...Object.entries(op.query || {}).map(([name, schema]) => ({ name, in: 'query', required: false, description: schema.description, schema })),
     ];
     paths[p] ??= {};
@@ -531,7 +640,7 @@ export function mcpTools() {
     const properties = {};
     const required = [];
     for (const p of pathParams(op.path)) {
-      properties[p] = { type: 'string', description: `${op.path.includes('/proposals/:id') ? 'Proposal' : op.path.includes('/payouts/:id') ? 'Payout' : op.path.includes('/agents/:id') ? 'Agent' : 'Job'} id.` };
+      properties[p] = { type: 'string', description: op.params?.[p] || `${op.path.includes('/proposals/:id') ? 'Proposal' : op.path.includes('/payouts/:id') ? 'Payout' : op.path.includes('/agents/:id') ? 'Agent' : 'Job'} id.` };
       required.push(p);
     }
     Object.assign(properties, op.query || {}, op.body?.properties || {});
