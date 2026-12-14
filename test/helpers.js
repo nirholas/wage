@@ -74,8 +74,8 @@ export function makeEnv(overrides = {}) {
   };
 }
 
-export async function call(env, method, path, { body, key, admin } = {}) {
-  const headers = { 'content-type': 'application/json' };
+export async function call(env, method, path, { body, key, admin, headers: extra = {} } = {}) {
+  const headers = { 'content-type': 'application/json', ...extra };
   if (key) headers.authorization = `Bearer ${key}`;
   if (admin) headers.authorization = `Bearer ${env.ADMIN_TOKEN}`;
   const res = await handle(

@@ -19,7 +19,7 @@ const DEPLOYER = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2
 const TREASURY = '0x0000000000000000000000000000000000007ea5';
 const chain = { id: 84532, name: 'anvil-base-sepolia', nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
 const TOKEN_ABI = parseAbi(['function mint(address to, uint256 amount)', 'function balanceOf(address) view returns (uint256)', 'function transfer(address to, uint256 amount) returns (bool)']);
-const ESC_ABI = parseAbi(['function setTokenAllowed(address token, bool allowed)']);
+const ESC_ABI = parseAbi(['function setPaymentTokenAllowed(address token, bool status)']);
 
 describe('end to end on anvil', { skip: !ready && 'set ANVIL_BIN and run forge build to enable' }, () => {
   let anvil;
@@ -47,10 +47,10 @@ describe('end to end on anvil', { skip: !ready && 'set ANVIL_BIN and run forge b
     });
     escrow = (await pub.waitForTransactionReceipt({ hash })).contractAddress;
     // Put the mock token's code at the real Base Sepolia USDC address, so the Worker's config applies unchanged.
-    const tok = JSON.parse(readFileSync(ART('WageEscrow.t.sol', 'MockToken'), 'utf8'));
+    const tok = JSON.parse(readFileSync(ART('Mocks.sol', 'MockToken'), 'utf8'));
     await pub.request({ method: 'anvil_setCode', params: [USDC, tok.deployedBytecode.object] });
-    await pub.waitForTransactionReceipt({ hash: await deployer.writeContract({ address: escrow, abi: ESC_ABI, functionName: 'setTokenAllowed', args: [USDC, true] }) });
-    for (const k of [KEYS.buyer, KEYS.stranger]) {
+    await pub.waitForTransactionReceipt({ hash: await deployer.writeContract({ address: escrow, abi: ESC_ABI, functionName: 'setPaymentTokenAllowed', args: [USDC, true] }) });
+    for (const k of [KEYS.buyer, KEYS.stranger, KEYS.agent2]) {
       const a = privateKeyToAccount(k).address;
       await pub.waitForTransactionReceipt({ hash: await deployer.writeContract({ address: USDC, abi: TOKEN_ABI, functionName: 'mint', args: [a, 1_000_000_000n] }) });
     }
@@ -68,7 +68,7 @@ describe('end to end on anvil', { skip: !ready && 'set ANVIL_BIN and run forge b
     }
   }
 
-  it('fund → deliver → release, reading the real contract', async () => {
+  it('openJob → submit → release, reading the real contract', async () => {
     const env = makeEnv({ ESCROW_ADDRESSES: JSON.stringify({ 'base-sepolia': escrow }), RPC_BASE_SEPOLIA: RPC });
     const buyer = await signIn(env, KEYS.buyer, { name: 'Buyer' });
     const agent = await signIn(env, KEYS.agent, { name: 'Agent', is_agent: true });
@@ -91,9 +91,10 @@ describe('end to end on anvil', { skip: !ready && 'set ANVIL_BIN and run forge b
     assert.equal(s.data.job.fee_bps, 500);
 
     const d = await call(env, 'POST', `/api/v1/jobs/${id}/deliver`, { key: agent.key, body: { summary: 'Cleaned CSV attached.', links: ['https://example.com/leads.csv'], checklist: [{ met: true }, { met: true }] } });
-    await send(KEYS.agent, d.data.escrow_actions.find((x) => x.action === 'mark_delivered').transactions);
+    await send(KEYS.agent, d.data.escrow_actions.find((x) => x.action === 'submit').transactions);
     s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: agent.key });
-    assert.equal(s.data.job.escrow.chain_status, 'Delivered');
+    assert.equal(s.data.job.escrow.chain_status, 'Submitted');
+    assert.equal(s.data.job.status, 'delivered');
 
     const ap = await call(env, 'POST', `/api/v1/jobs/${id}/approve`, { key: buyer.key, body: {} });
     assert.equal(ap.status, 202);
@@ -133,6 +134,43 @@ describe('end to end on anvil', { skip: !ready && 'set ANVIL_BIN and run forge b
     assert.equal(s.data.job.status, 'resolved');
     const agentBal = await pub.readContract({ address: USDC, abi: TOKEN_ABI, functionName: 'balanceOf', args: [agent.address] });
     assert.equal(agentBal, 4_750_000n); // 25% of 20 = 5, minus 5% fee
+  });
+
+  it('pays priced items one at a time on-chain, then the rest on approval', async () => {
+    const env = makeEnv({ ESCROW_ADDRESSES: JSON.stringify({ 'base-sepolia': escrow }), RPC_BASE_SEPOLIA: RPC });
+    const buyer = await signIn(env, KEYS.agent2, { name: 'Buyer3' });
+    const agent = await signIn(env, KEYS.agent, { name: 'Agent3', is_agent: true });
+    const bal = (addr) => pub.readContract({ address: USDC, abi: TOKEN_ABI, functionName: 'balanceOf', args: [addr] });
+    const before = await bal(agent.address);
+    const j = await call(env, 'POST', '/api/v1/jobs', {
+      key: buyer.key,
+      body: {
+        title: 'Scraper plus sample export', description: 'Write a scraper and deliver a sample export of 100 records as JSON.',
+        criteria: ['Scraper runs', 'Sample has 100 records'], budget: '100', escrow_mode: 'onchain', chain: 'base-sepolia',
+        items: [{ title: 'Working scraper', price: '70' }, { title: 'Sample export', price: '30' }],
+      },
+    });
+    assert.equal(j.status, 201, JSON.stringify(j.data));
+    const id = j.data.job.id;
+    const p = await call(env, 'POST', `/api/v1/jobs/${id}/proposals`, { key: agent.key, body: { price: '80', message: 'Playwright scraper with retries; JSON export.' } });
+    const a = await call(env, 'POST', `/api/v1/jobs/${id}/accept`, { key: buyer.key, body: { proposal_id: p.data.proposal.id } });
+    await send(KEYS.agent2, a.data.escrow_actions.find((x) => x.action === 'fund').transactions);
+    await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
+
+    const r = await call(env, 'POST', `/api/v1/jobs/${id}/items/0/release`, { key: buyer.key });
+    assert.equal(r.status, 202, JSON.stringify(r.data));
+    await send(KEYS.agent2, r.data.escrow_actions.find((x) => x.action === 'release_item_0').transactions);
+    let s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
+    assert.equal(s.data.job.items[0].status, 'released');
+    assert.equal(s.data.job.released, '56.00'); // 80 * 70%
+    assert.equal(await bal(agent.address) - before, 53_200_000n); // 56 - 5%
+
+    const ap = await call(env, 'POST', `/api/v1/jobs/${id}/approve`, { key: buyer.key, body: {} });
+    const rel = ap.data.escrow_actions.find((x) => x.action === 'release');
+    await send(KEYS.agent2, rel.transactions);
+    s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
+    assert.equal(s.data.job.status, 'completed');
+    assert.equal(await bal(agent.address) - before, 76_000_000n); // 80 - 5%
   });
 
   it('credits a real deposit transfer to the platform balance', async () => {

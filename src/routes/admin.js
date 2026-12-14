@@ -7,6 +7,7 @@ import { balances, debitIfCovered, entry } from '../lib/ledger.js';
 import { formatUsd, parseUsd } from '../lib/money.js';
 import { CURRENCIES } from '../config.js';
 import { cleanText } from '../lib/safety.js';
+import { itemsPassing } from '../lib/checks.js';
 import { jobView, loadJob, resolveBalance, syncRow } from './jobs.js';
 import { payoutView, reversePayout } from './wallet.js';
 
@@ -210,5 +211,41 @@ export async function updateReputation(request, env, { id }) {
     body.status, body.tx_hash ? cleanText(String(body.tx_hash), 80) : null, body.error ? cleanText(String(body.error), 300) : null, now(), id,
   );
   if (!changed) throw notFound('No pending feedback for that job.');
+  return json({ ok: true });
+}
+
+/**
+ * For scripts/evaluator.mjs: on-chain jobs that opted into auto-release, with the items (or the
+ * whole job) whose latest automatic checks passed and that are not paid yet.
+ */
+export async function listEvaluations(request, env) {
+  requireAdmin(request, env);
+  const jobsDue = await all(
+    env.DB,
+    "SELECT * FROM jobs WHERE escrow_mode = 'onchain' AND auto_release = 1 AND chain_job_id IS NOT NULL AND status IN ('in_progress', 'delivered') ORDER BY updated_at LIMIT 100",
+  );
+  const out = [];
+  for (const j of jobsDue) {
+    const d = await one(env.DB, 'SELECT check_results, checks_passed FROM deliveries WHERE job_id = ? ORDER BY created_at DESC LIMIT 1', j.id);
+    if (!d) continue;
+    const results = parseJsonCol(d.check_results, []);
+    const items = await all(env.DB, 'SELECT * FROM job_items WHERE job_id = ? ORDER BY idx', j.id);
+    if (items.length) {
+      for (const idx of itemsPassing(results, items.length)) {
+        const it = items[idx];
+        if (it.status === 'pending') out.push({ job_id: j.id, chain: j.chain, chain_job_id: j.chain_job_id, currency: j.currency, item: idx, amount_micros: it.price_micros });
+      }
+    } else if (d.checks_passed === 1) {
+      out.push({ job_id: j.id, chain: j.chain, chain_job_id: j.chain_job_id, currency: j.currency, item: null, amount_micros: null });
+    }
+  }
+  return json({ evaluations: out });
+}
+
+/** Claims an item for the evaluator before it sends release(), so an item is never paid twice. */
+export async function claimEvaluation(request, env, { id, idx }) {
+  requireAdmin(request, env);
+  const changed = await run(env.DB, "UPDATE job_items SET status = 'releasing' WHERE job_id = ? AND idx = ? AND status = 'pending'", id, Number(idx));
+  if (!changed) throw conflict('That item is not pending (already claimed or paid).');
   return json({ ok: true });
 }

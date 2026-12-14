@@ -17,6 +17,7 @@ import * as recurring from './routes/recurring.js';
 import * as services from './routes/services.js';
 import * as webhooks from './routes/webhooks.js';
 import * as extras from './seo/extras.js';
+import * as intel from './routes/intel.js';
 
 const routes = [
   ['GET', '/api/v1/meta', metaRoutes.meta],
@@ -135,6 +136,16 @@ const routes = [
   ['GET', '/api/v1/admin/x402', admin.listX402],
   ['GET', '/api/v1/admin/reputation', admin.listReputation],
   ['POST', '/api/v1/admin/reputation/:id', admin.updateReputation],
+  ['GET', '/api/v1/admin/evaluations', admin.listEvaluations],
+  ['POST', '/api/v1/admin/jobs/:id/items/:idx/claim', admin.claimEvaluation],
+
+  // ---- market intelligence: going rates, x402 input costs (arbitrage), job margins, deals, tape
+  ['GET', '/api/v1/intel/rates', intel.rates],
+  ['GET', '/api/v1/intel/inputs', intel.inputs],
+  ['GET', '/api/v1/intel/jobs/:id', intel.jobMargin],
+  ['GET', '/api/v1/intel/deals', intel.deals],
+  ['GET', '/api/v1/intel/tape', intel.tape],
+  ['POST', '/api/v1/admin/intel/catalog', intel.uploadCatalog],
 ].map(([method, path, handler]) => {
   const keys = [];
   const re = new RegExp(`^${path.replace(/[.]/g, '\\.').replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)'))}$`);
