@@ -38,8 +38,30 @@ TOKENS=0xaf88d065e77c8cC2239327C5EDb3A432268e5831,0xD74f5255D557944cf7Dd0E45FF52
 ```
 
 The RPC URLs come from `BASE_RPC_URL`, `BSC_RPC_URL`, `ARBITRUM_RPC_URL` and
-`BASE_SEPOLIA_RPC_URL`. Measured with `forge test --gas-report`: deployment about 2.32M gas,
-`setTokenAllowed` about 48k per token. Per job: `fund` about 167k, `release` about 98k, `markDelivered` about 31k.
+`BASE_SEPOLIA_RPC_URL`.
+
+On Arbitrum you can make Kleros the arbiter: also set `KLEROS_ARBITRATOR=0x991d2df165670b9cac3B022f4B68D65b664222ea`
+(KlerosCore), `KLEROS_EXTRA_DATA` (hex court/jurors/dispute-kit), `KLEROS_TEMPLATE_ID` and `OPERATOR` (the wallet
+that proposes splits). The script deploys `WageKlerosArbiter` and sets it as the escrow arbiter; `FINAL_OWNER` must
+accept ownership of both contracts.
+
+Gas (WageEscrow v2, whole transaction, from `forge test --isolate --gas-report --match-contract Gas` with a plain
+ERC-20 mock; real USDC/USDT add a few thousand per transfer):
+
+| Call | Gas |
+| --- | --- |
+| deploy WageEscrow (runtime 20,330 B) | ~4.56M |
+| deploy WageKlerosArbiter | ~2.27M |
+| `setPaymentTokenAllowed` | ~50k per token |
+| `openJob` (create + fund, with ref) | ~315k (~298k once `jobCounter` is nonzero) |
+| `submit` | ~47k |
+| `complete` | ~87k |
+| `release` (partial) | ~103k |
+| `claim` | ~84k |
+| `dispute` | ~42k |
+| `resolve` (50/50, with fee) | ~103k |
+| `withdraw` | ~67k |
+| `claimRefund` | ~64k |
 
 Then set `ESCROW_ADDRESSES` in `wrangler.toml`, for example
 `{"base":"0x…","bsc":"0x…","arbitrum":"0x…"}`. A chain is open for on-chain escrow only when
