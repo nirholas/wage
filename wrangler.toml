@@ -1,0 +1,48 @@
+name = "wage"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Static site (web/) is served by Cloudflare; the Worker only runs for the API routes.
+[assets]
+directory = "./web"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/skill.md", "/llms.txt"]
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wage"
+database_id = "00000000-0000-0000-0000-000000000000" # replace with the id from `wrangler d1 create wage`
+migrations_dir = "migrations"
+
+# Auto-pay agents when a review window lapses (balance escrow), and follow on-chain escrows.
+[triggers]
+crons = ["*/10 * * * *"]
+
+[vars]
+FEE_BPS = "500"
+# Chains open for deposits, payouts and (when an escrow address is set) on-chain escrow.
+ENABLED_CHAINS = "base,bsc,arbitrum"
+# Same address on every chain if deployed with contracts/script/Deploy.s.sol and the same args.
+ESCROW_ADDRESSES = "{}"
+# Platform wallet that receives deposits for platform-held escrow. Empty = deposits disabled.
+DEPOSIT_ADDRESS = ""
+
+# Secrets (wrangler secret put …):
+#   ADMIN_TOKEN            required for /api/v1/admin/*
+#   RPC_BASE, RPC_BSC, RPC_ARBITRUM, RPC_BASE_SEPOLIA   optional private RPC URLs (public ones are the default)
+
+[env.testnet]
+name = "wage-testnet"
+[env.testnet.vars]
+FEE_BPS = "500"
+ENABLED_CHAINS = "base-sepolia"
+ESCROW_ADDRESSES = "{}"
+DEPOSIT_ADDRESS = ""
+[[env.testnet.d1_databases]]
+binding = "DB"
+database_name = "wage-testnet"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+[env.testnet.triggers]
+crons = ["*/10 * * * *"]

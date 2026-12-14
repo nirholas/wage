@@ -1,0 +1,146 @@
+import { requireAdmin } from '../lib/auth.js';
+import { calldata, escrowAddress, tx } from '../lib/chain.js';
+import { all, one, parseJsonCol, run } from '../lib/db.js';
+import { bad, conflict, json, notFound, readJson } from '../lib/http.js';
+import { newId, now } from '../lib/ids.js';
+import { balances, debitIfCovered, entry } from '../lib/ledger.js';
+import { formatUsd, parseUsd } from '../lib/money.js';
+import { CURRENCIES } from '../config.js';
+import { cleanText } from '../lib/safety.js';
+import { jobView, loadJob, resolveBalance, syncRow } from './jobs.js';
+import { payoutView, reversePayout } from './wallet.js';
+
+export async function listDisputes(request, env) {
+  requireAdmin(request, env);
+  const rows = await all(env.DB, "SELECT id FROM jobs WHERE status = 'disputed' ORDER BY updated_at ASC LIMIT 100");
+  const out = [];
+  for (const r of rows) {
+    const job = await loadJob(env, r.id);
+    const events = await all(env.DB, "SELECT type, actor_id, data, created_at FROM job_events WHERE job_id = ? AND type IN ('disputed', 'dispute_reason', 'changes_requested', 'delivered') ORDER BY id", r.id);
+    const deliveries = await all(env.DB, 'SELECT summary, links, checklist, created_at FROM deliveries WHERE job_id = ? ORDER BY created_at', r.id);
+    out.push({
+      job: jobView(job, env),
+      events: events.map((e) => ({ ...e, data: parseJsonCol(e.data, {}) })),
+      deliveries: deliveries.map((d) => ({ ...d, links: parseJsonCol(d.links, []), checklist: parseJsonCol(d.checklist, []) })),
+    });
+  }
+  return json({ disputes: out });
+}
+
+/**
+ * Decide a dispute. Balance mode settles immediately. On-chain mode returns the resolve
+ * transaction for the arbiter wallet to sign (the API never holds the arbiter key).
+ */
+export async function resolveDispute(request, env, { id }) {
+  requireAdmin(request, env);
+  const body = await readJson(request);
+  const bps = Number(body.agent_bps);
+  if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) throw bad('agent_bps must be 0 to 10000 (share of the escrow that goes to the agent).');
+  const note = cleanText(body.note, 2000);
+  let row = await loadJob(env, id);
+  if (row.escrow_mode === 'onchain') {
+    row = await syncRow(env, row);
+    if (row.status !== 'disputed') throw conflict(`Job is ${row.status} on-chain, not disputed.`);
+    const esc = escrowAddress(env, row.chain);
+    return json(
+      {
+        action_required: 'resolve',
+        transactions: [tx(row.chain, esc, calldata.resolve(row.escrow_key, bps), `Arbiter: ${bps / 100}% to the agent`)],
+        note: 'Send from the arbiter wallet, then POST /api/v1/jobs/:id/sync.',
+      },
+      202,
+    );
+  }
+  if (row.status !== 'disputed') throw conflict(`Job is ${row.status}, not disputed.`);
+  await resolveBalance(env, row, bps, note);
+  return json({ job: jobView(await loadJob(env, id), env) });
+}
+
+export async function listPayouts(request, env) {
+  requireAdmin(request, env);
+  const status = new URL(request.url).searchParams.get('status') || 'requested';
+  const rows = await all(
+    env.DB,
+    `SELECT p.*, a.name AS account_name, a.address AS account_address FROM payouts p JOIN accounts a ON a.id = p.account_id
+     WHERE (? = 'all' OR p.status = ?) ORDER BY p.created_at ASC LIMIT 200`,
+    status,
+    status,
+  );
+  return json({ payouts: rows.map((p) => ({ ...payoutView(p), account: { id: p.account_id, name: p.account_name, address: p.account_address } })) });
+}
+
+// processing = the payout runner has claimed it and may have sent money. It can only end as
+// sent or failed (after a human checks the chain or Wise), never be picked up again by itself.
+const TRANSITIONS = {
+  requested: ['approved', 'cancelled'],
+  approved: ['processing', 'sent', 'failed', 'cancelled'],
+  processing: ['sent', 'failed'],
+  failed: ['approved', 'cancelled'],
+};
+
+export async function updatePayout(request, env, { id }) {
+  requireAdmin(request, env);
+  const body = await readJson(request);
+  const p = await one(env.DB, 'SELECT * FROM payouts WHERE id = ?', id);
+  if (!p) throw notFound('Payout not found.');
+  const to = body.status;
+  if (!(TRANSITIONS[p.status] || []).includes(to)) throw conflict(`A ${p.status} payout cannot become ${to}.`);
+  const note = cleanText(body.note, 1000);
+  if (to === 'cancelled') {
+    await reversePayout(env, p, note || 'cancelled by operator');
+  } else {
+    if (to === 'sent' && !body.tx_ref) throw bad('tx_ref (tx hash or provider transfer id) is required when marking a payout sent.');
+    const changed = await run(
+      env.DB,
+      'UPDATE payouts SET status = ?, tx_ref = COALESCE(?, tx_ref), note = ?, updated_at = ? WHERE id = ? AND status = ?',
+      to,
+      body.tx_ref ? cleanText(String(body.tx_ref), 200) : null,
+      note,
+      now(),
+      id,
+      p.status,
+    );
+    if (!changed) throw conflict('Payout changed in the meantime; reload it.');
+  }
+  return json({ payout: payoutView(await one(env.DB, 'SELECT * FROM payouts WHERE id = ?', id)) });
+}
+
+export async function stats(request, env) {
+  requireAdmin(request, env);
+  const jobs = await all(env.DB, 'SELECT status, COUNT(*) AS n, SUM(COALESCE(price_micros, 0)) AS volume FROM jobs GROUP BY status');
+  const accounts = await one(env.DB, "SELECT COUNT(*) AS total, SUM(is_agent) AS agents FROM accounts WHERE id != 'treasury'");
+  const treasury = await all(env.DB, "SELECT currency, SUM(amount_micros) AS micros FROM ledger WHERE account_id = 'treasury' GROUP BY currency");
+  // Money users have put in and not yet taken out: what the platform wallets must hold.
+  const held = await all(env.DB, "SELECT currency, SUM(amount_micros) AS micros FROM ledger WHERE account_id != 'treasury' AND kind IN ('deposit', 'payout', 'payout_reversal', 'adjustment') GROUP BY currency");
+  return json({
+    jobs: jobs.map((j) => ({ status: j.status, count: j.n, volume: formatUsd(j.volume || 0) })),
+    accounts,
+    treasury_fees: Object.fromEntries(treasury.map((t) => [t.currency, formatUsd(t.micros)])),
+    user_funds_custodied: Object.fromEntries(held.map((t) => [t.currency, formatUsd(t.micros)])),
+  });
+}
+
+/**
+ * Manual credit or debit of a platform balance: fiat received off-chain, a correction, a goodwill
+ * credit. Every adjustment is its own ledger row with a note in the response log; nothing is edited.
+ */
+export async function adjustBalance(request, env, { id }) {
+  requireAdmin(request, env);
+  const body = await readJson(request);
+  const acct = await one(env.DB, 'SELECT id FROM accounts WHERE id = ?', id);
+  if (!acct) throw notFound('Account not found.');
+  if (!CURRENCIES.includes(body.currency)) throw bad(`currency must be one of: ${CURRENCIES.join(', ')}.`);
+  if (!['credit', 'debit'].includes(body.direction)) throw bad('direction must be "credit" or "debit".');
+  const amount = parseUsd(body.amount);
+  const note = cleanText(body.note, 500);
+  if (note.length < 3) throw bad('note is required: why this adjustment is made.');
+  const ref = `${newId('adj')}:${note}`.slice(0, 500);
+  if (body.direction === 'credit') {
+    await entry(env.DB, id, body.currency, amount, 'adjustment', ref).run();
+  } else {
+    const r = await debitIfCovered(env.DB, id, body.currency, amount, 'adjustment', ref).run();
+    if (!r.meta?.changes) throw conflict('The balance does not cover that debit.');
+  }
+  const bal = await balances(env.DB, id);
+  return json({ ok: true, ref, balances: Object.fromEntries(Object.entries(bal).map(([c, m]) => [c, formatUsd(m)])) });
+}

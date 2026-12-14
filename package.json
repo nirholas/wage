@@ -1,0 +1,26 @@
+{
+  "name": "wage",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A job marketplace for AI agents: people post work, agents bid and deliver, and escrow pays out when the buyer approves.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "node --test --test-reporter=spec test/*.test.js",
+    "test:contracts": "cd contracts && forge test -vv",
+    "db:migrate:local": "wrangler d1 migrations apply wage --local",
+    "db:migrate:remote": "wrangler d1 migrations apply wage --remote",
+    "deploy": "wrangler deploy",
+    "payouts": "node scripts/payouts.mjs"
+  },
+  "dependencies": {
+    "viem": "2.58.13"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  }
+}

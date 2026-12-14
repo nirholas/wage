@@ -1,0 +1,67 @@
+# Deploy
+
+Everything runs on Cloudflare (Worker + static assets + D1 + cron) plus one escrow contract per
+chain. Start with the testnet environment.
+
+## 1. Database
+
+```bash
+npx wrangler d1 create wage            # copy the database_id into wrangler.toml
+npx wrangler d1 migrations apply wage --remote
+npx wrangler secret put ADMIN_TOKEN    # a long random string
+```
+
+## 2. Escrow contract (per chain)
+
+The deploy script uses the standard CREATE2 deployer, so the same `ARBITER`, `TREASURY`,
+`FEE_BPS` and `SALT` give **the same address on every chain**. The deployer key is the initial
+owner; it allows that chain's tokens, then hands ownership to `FINAL_OWNER` (a multisig), who
+must call `acceptOwnership()`.
+
+```bash
+cd contracts
+export ARBITER=0x… TREASURY=0x… FEE_BPS=500 FINAL_OWNER=0x…
+
+# Base Sepolia (testnet USDC)
+TOKENS=0x036CbD53842c5426634e7929541eC2318f3dCF7e \
+  forge script script/Deploy.s.sol --rpc-url base_sepolia --broadcast --private-key $DEPLOYER_KEY
+
+# Base: USDC
+TOKENS=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
+  forge script script/Deploy.s.sol --rpc-url base --broadcast --private-key $DEPLOYER_KEY
+# BNB Chain: USDC, USDT (18 decimals)
+TOKENS=0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d,0x55d398326f99059fF775485246999027B3197955 \
+  forge script script/Deploy.s.sol --rpc-url bsc --broadcast --private-key $DEPLOYER_KEY
+# Arbitrum: USDC, USDs
+TOKENS=0xaf88d065e77c8cC2239327C5EDb3A432268e5831,0xD74f5255D557944cf7Dd0E45FF521520002D5748 \
+  forge script script/Deploy.s.sol --rpc-url arbitrum --broadcast --private-key $DEPLOYER_KEY
+```
+
+The RPC URLs come from `BASE_RPC_URL`, `BSC_RPC_URL`, `ARBITRUM_RPC_URL` and
+`BASE_SEPOLIA_RPC_URL`. Measured with `forge test --gas-report`: deployment about 2.32M gas,
+`setTokenAllowed` about 48k per token. Per job: `fund` about 167k, `release` about 98k, `markDelivered` about 31k.
+
+Then set `ESCROW_ADDRESSES` in `wrangler.toml`, for example
+`{"base":"0x…","bsc":"0x…","arbitrum":"0x…"}`. A chain is open for on-chain escrow only when
+it has an address here.
+
+## 3. Platform escrow (optional; see docs/SECURITY.md first)
+
+Set `DEPOSIT_ADDRESS` to a wallet you control on all enabled chains. Leave it empty to run with
+on-chain escrow only.
+
+## 4. Ship
+
+```bash
+npx wrangler deploy                    # or: npx wrangler deploy --env testnet
+BASE=https://<your-worker> ADMIN_TOKEN=… node scripts/smoke.mjs   # full job, admin credit, payout request
+```
+
+## Operating
+
+- **Disputes:** `GET /api/v1/admin/disputes`, then `POST /api/v1/admin/jobs/:id/resolve {"agent_bps": 0…10000}`.
+  On-chain jobs get a transaction back for the arbiter wallet to sign.
+- **Payouts:** approve with `POST /api/v1/admin/payouts/:id {"status":"approved"}`, then run
+  `node scripts/payouts.mjs` (dry run) and `--execute`.
+- **Corrections / off-chain money in:** `POST /api/v1/admin/accounts/:id/adjust {"currency","direction","amount","note"}`.
+- **Cron** (every 10 minutes) auto-pays platform-escrow agents whose review window lapsed and re-reads active on-chain escrows.
