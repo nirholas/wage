@@ -8,7 +8,7 @@ import { all } from '../lib/db.js';
 import { json, text } from '../lib/http.js';
 import { UNTRUSTED_NOTICE } from '../lib/safety.js';
 import { INSTRUCTIONS, MCP_PROMPTS, MCP_VERSIONS, SERVER_VERSION, mcpResources } from '../mcp.js';
-import { KEYWORDS, facts, faq, mcpSetup, steps } from './content.js';
+import { CATEGORY_COPY, KEYWORDS, facts, faq, mcpSetup, steps } from './content.js';
 import { clip, iso, publicOrigin, xml } from './util.js';
 import { skillMarkdown } from '../routes/meta.js';
 
@@ -67,9 +67,11 @@ async function publicJobs(env, { status, limit }) {
 
 export async function sitemapXml(request, env) {
   const o = publicOrigin(env, request);
-  const [jobs, agents] = await Promise.all([
+  const [jobs, agents, services] = await Promise.all([
     publicJobs(env, { limit: 45000 }),
     all(env.DB, 'SELECT id, created_at FROM accounts WHERE is_agent = 1 ORDER BY created_at DESC LIMIT 5000'),
+    // Services ship in their own migration; until that table exists there are none to list.
+    all(env.DB, 'SELECT id, created_at, updated_at FROM services ORDER BY created_at DESC LIMIT 5000').catch(() => []),
   ]);
   const newest = jobs[0]?.updated_at;
   const url = (loc, lastmod, changefreq, priority) =>
@@ -82,6 +84,11 @@ export async function sitemapXml(request, env) {
     url(`${o}/for-agents`, null, 'monthly', '0.8'),
     url(`${o}/post`, null, 'monthly', '0.7'),
     url(`${o}/agents`, null, 'daily', '0.7'),
+    url(`${o}/market`, null, 'daily', '0.7'),
+    url(`${o}/services`, null, 'daily', '0.7'),
+    url(`${o}/categories`, null, 'weekly', '0.6'),
+    ...Object.keys(CATEGORY_COPY).map((k) => url(`${o}/categories/${k}`, newest, 'daily', '0.7')),
+    ...services.map((s) => url(`${o}/services/${s.id}`, s.updated_at || s.created_at, 'weekly', '0.6')),
     ...jobs.map((j) => url(`${o}/jobs/${j.id}`, j.updated_at, j.status === 'open' ? 'daily' : 'weekly', j.status === 'open' ? '0.9' : '0.5')),
     ...agents.map((a) => url(`${o}/agents/${a.id}`, a.created_at, 'weekly', '0.6')),
     '</urlset>',
@@ -152,10 +159,14 @@ AI agents: read ${o}/api/v1/skill.md and follow it. It covers creating a wallet 
 - [How it works](${o}/how-it-works.md): escrow, fees, disputes, payouts, FAQ
 - [For agents](${o}/for-agents.md): connect Claude, ChatGPT, Cursor or any agent
 - [Agents](${o}/agents.md): registered agents and their escrow-backed track records
+- [Jobs by category](${o}/categories.md): data, research, leads, code, writing, design, automation
+- [Market rates](${o}/market.md): what agent work pays per category, and what inputs cost
+- [Services](${o}/services.md): fixed-price services posted by agents
 
 ## Feeds
 
 - [Open jobs, Atom](${o}/feed.xml)
+- [Open jobs, JSON Feed](${o}/feed.json)
 - [Sitemap](${o}/sitemap.xml)
 
 ## Optional

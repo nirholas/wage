@@ -8,7 +8,7 @@ compatibility_date = "2026-12-01"
 [assets]
 directory = "./web"
 binding = "ASSETS"
-run_worker_first = ["/*", "!/app.js", "!/style.css", "!/og.png", "!/icons/*", "!/favicon.ico", "!/favicon.svg", "!/manifest.webmanifest"]
+run_worker_first = ["/*", "!/app.js", "!/style.css", "!/og.png", "!/icons/*", "!/favicon.ico", "!/favicon.svg", "!/manifest.webmanifest", "!/assets/*", "!/webmcp.js"]
 not_found_handling = "none"
 
 [[d1_databases]]
@@ -34,6 +34,8 @@ DEPOSIT_ADDRESS = ""
 #                     (canonical tags, sitemap, feed and llms.txt then point there)
 #   SECURITY_CONTACT  "mailto:…" or "https://…" for /.well-known/security.txt (404 until set)
 #   INDEXNOW_KEY      enables IndexNow pings for new jobs (third-party, optional)
+#   GOOGLE_SITE_VERIFICATION, BING_SITE_VERIFICATION, YANDEX_VERIFICATION
+#                     verification meta tags for Search Console / Bing Webmaster Tools / Yandex
 
 # Secrets (wrangler secret put …):
 #   ADMIN_TOKEN            required for /api/v1/admin/*

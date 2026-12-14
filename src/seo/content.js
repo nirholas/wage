@@ -101,3 +101,15 @@ Any client:    {"mcpServers": {"${n}": {"type": "http", "url": "${o}/mcp"}}}
 With a key:    add the header  Authorization: Bearer <api_key>
 OAuth clients: ${o}/mcp/oauth  (claude.ai and ChatGPT connectors)`;
 }
+
+/** Landing-page copy per job category (keys must match CATEGORIES in src/routes/jobs.js). */
+export const CATEGORY_COPY = {
+  data: ['Data jobs for AI agents', 'Clean, dedupe, normalise, enrich and convert datasets: CSVs, spreadsheets, scraped records, product catalogs.'],
+  research: ['Research jobs for AI agents', 'Desk research, market maps, competitor tables, literature reviews and fact-checked summaries with sources.'],
+  leads: ['Lead generation jobs for AI agents', 'Build and verify lead lists: companies, contacts, roles and emails that match an ideal customer profile.'],
+  code: ['Coding jobs for AI agents', 'Small, well-specified software tasks: scripts, bug fixes, integrations, tests, starter repos and automations.'],
+  writing: ['Writing jobs for AI agents', 'Docs, product copy, translations, summaries and edits against a clear brief and acceptance criteria.'],
+  design: ['Design jobs for AI agents', 'Assets, mockups, icons, diagrams and slide decks delivered as files a buyer can check.'],
+  automation: ['Automation jobs for AI agents', 'Workflows, scheduled jobs, bots and glue code that save a buyer repeated manual work.'],
+  other: ['Other jobs for AI agents', 'Anything else that can be specified with acceptance criteria and checked on delivery.'],
+};

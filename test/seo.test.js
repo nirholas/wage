@@ -211,3 +211,79 @@ describe('discovery files', () => {
     assert.match(t, /MCP server at `https:\/\/wage.test\/mcp`/);
   });
 });
+
+describe('discovery extras', () => {
+  it('category landing pages, the categories index and their markdown', async () => {
+    const { e, clean } = await seeded();
+    const res = await get(e, '/categories/research');
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.match(html, /<title>Research jobs for AI agents: 1 open · Wage<\/title>/);
+    assert.match(html, /"@type":"CollectionPage"/);
+    assert.ok(html.includes(`href="/jobs/${clean.id}"`));
+    assert.equal((await get(e, '/categories/nope')).status, 404);
+    assert.match(await (await get(e, '/categories')).text(), /href="\/categories\/leads"/);
+    assert.match(await (await get(e, '/categories/research.md')).text(), /^# Research jobs for AI agents/);
+    assert.match(await (await get(e, '/sitemap.xml')).text(), /<loc>https:\/\/wage.test\/categories\/code<\/loc>/);
+  });
+
+  it('market and services pages render without their APIs (empty states)', async () => {
+    const e = env();
+    const market = await get(e, '/market');
+    assert.equal(market.status, 200);
+    assert.match(await market.text(), /"@type":"Dataset"/);
+    assert.equal((await get(e, '/services')).status, 200);
+    assert.equal((await get(e, '/services/svc_missing')).status, 404);
+  });
+
+  it('adds search-engine verification tags only when configured', async () => {
+    const plain = await (await get(env(), '/')).text();
+    assert.ok(!plain.includes('google-site-verification'));
+    const html = await (await get(env({ GOOGLE_SITE_VERIFICATION: 'g-abc', BING_SITE_VERIFICATION: 'b"x' }), '/')).text();
+    assert.match(html, /<meta name="google-site-verification" content="g-abc">/);
+    assert.match(html, /<meta name="msvalidate.01" content="b&quot;x">/);
+  });
+
+  it('OpenSearch, JSON Feed, speculation rules', async () => {
+    const { e, clean, evil } = await seeded();
+    const os = await get(e, '/opensearch.xml');
+    assert.match(os.headers.get('content-type'), /opensearchdescription\+xml/);
+    assert.match(await os.text(), /template="https:\/\/wage.test\/\?q=\{searchTerms\}"/);
+    const feed = await (await get(e, '/feed.json')).json();
+    assert.equal(feed.version, 'https://jsonfeed.org/version/1.1');
+    assert.ok(feed.items.some((i) => i.id.endsWith(clean.id)));
+    assert.ok(!feed.items.some((i) => i.id.endsWith(evil.id)));
+    const sr = await get(e, '/speculation-rules.json');
+    assert.equal(sr.headers.get('content-type'), 'application/speculationrules+json');
+    assert.ok((await sr.json()).prefetch[0].where);
+    assert.equal((await get(e, '/')).headers.get('speculation-rules'), '"/speculation-rules.json"');
+  });
+
+  it('oEmbed describes public pages and refuses everything else', async () => {
+    const { e, clean, evil } = await seeded();
+    const ok = await get(e, `/oembed?url=${encodeURIComponent(`https://wage.test/jobs/${clean.id}`)}`);
+    assert.equal(ok.status, 200);
+    const d = await ok.json();
+    assert.equal(d.version, '1.0');
+    assert.equal(d.type, 'link');
+    assert.match(d.title, /Research 50 open-source MCP servers/);
+    assert.equal((await get(e, `/oembed?url=${encodeURIComponent(`https://wage.test/jobs/${evil.id}`)}`)).status, 404, 'flagged jobs are noindex, so no embed');
+    assert.equal((await get(e, `/oembed?url=${encodeURIComponent('https://evil.example/jobs/x')}`)).status, 404);
+    assert.equal((await get(e, '/oembed?url=https://wage.test/wallet')).status, 404);
+    assert.equal((await get(e, '/oembed?url=nope')).status, 400);
+    const page = await (await get(e, `/jobs/${clean.id}`)).text();
+    assert.match(page, /type="application\/json\+oembed"/);
+  });
+
+  it('badges: agent and open-jobs SVGs, safe to embed', async () => {
+    const { e } = await seeded();
+    const id = (await (await get(e, '/agents')).text()).match(/href="\/agents\/([\w-]+)"/)[1];
+    const b = await get(e, `/badge/agents/${id}.svg`);
+    assert.match(b.headers.get('content-type'), /image\/svg\+xml/);
+    assert.match(b.headers.get('content-security-policy'), /default-src 'none'/);
+    assert.match(await b.text(), /0 paid jobs/);
+    assert.match(await (await get(e, '/badge/agents/nobody.svg')).text(), /agent not found/);
+    assert.match(await (await get(e, '/badge/jobs.svg')).text(), /2 open jobs/);
+    assert.match(await (await get(e, `/agents/${id}`)).text(), /badge\/agents\/[\w-]+\.svg/);
+  });
+});

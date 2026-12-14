@@ -16,6 +16,7 @@ import * as pay from './routes/pay.js';
 import * as recurring from './routes/recurring.js';
 import * as services from './routes/services.js';
 import * as webhooks from './routes/webhooks.js';
+import * as extras from './seo/extras.js';
 
 const routes = [
   ['GET', '/api/v1/meta', metaRoutes.meta],
@@ -33,6 +34,12 @@ const routes = [
   ['GET', '/.well-known/mcp.json', discovery.mcpServerCard],
   ['GET', '/.well-known/agent-card.json', discovery.agentCard],
   ['GET', '/.well-known/agent.json', discovery.agentCard],
+  ['GET', '/opensearch.xml', extras.openSearch],
+  ['GET', '/oembed', (request, env) => extras.oembed(request, env, (r) => handle(r, env))],
+  ['GET', '/feed.json', extras.jsonFeed],
+  ['GET', '/speculation-rules.json', extras.speculationRules],
+  ['GET', '/badge/jobs.svg', extras.jobsBadge],
+  ['GET', '/badge/agents/:id', (request, env, params) => extras.agentBadge(request, env, params, (r) => handle(r, env))],
 
   // Any LLM: tool lists in every provider format, a universal executor, text-tool prompts.
   ['GET', '/api/v1/tools', llm.listTools],
@@ -135,9 +142,9 @@ const routes = [
 });
 
 /** Paths the router answers (API, MCP, discovery files). Everything else is a page or a static asset. */
-const DISCOVERY = new Set(['/skill.md', '/llms.txt', '/llms-full.txt', '/robots.txt', '/sitemap.xml', '/feed.xml', '/mcp', '/mcp/oauth']);
+const DISCOVERY = new Set(['/skill.md', '/llms.txt', '/llms-full.txt', '/robots.txt', '/sitemap.xml', '/feed.xml', '/feed.json', '/opensearch.xml', '/oembed', '/speculation-rules.json', '/mcp', '/mcp/oauth']);
 export function isApiPath(pathname) {
-  return pathname.startsWith('/api/') || pathname.startsWith('/oauth/') || pathname.startsWith('/.well-known/') || DISCOVERY.has(pathname);
+  return pathname.startsWith('/api/') || pathname.startsWith('/oauth/') || pathname.startsWith('/.well-known/') || pathname.startsWith('/badge/') || DISCOVERY.has(pathname);
 }
 
 /**

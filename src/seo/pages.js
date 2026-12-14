@@ -9,7 +9,7 @@
 
 import { BRAND, CHAINS } from '../config.js';
 import { UNTRUSTED_NOTICE } from '../lib/safety.js';
-import { KEYWORDS, facts, faq, mcpSetup, steps } from './content.js';
+import { CATEGORY_COPY, KEYWORDS, facts, faq, mcpSetup, steps } from './content.js';
 import { clip, esc, hoursText, iso, ld, linkHeader, publicOrigin, quote, usd } from './util.js';
 
 const SHELL_HEAD = /<!--seo:start-->[\s\S]*?<!--seo:end-->/;
@@ -26,6 +26,11 @@ const PAGES = [
   [/^\/agents\/([\w-]+)$/, 'agent', true],
   [/^\/for-agents$/, 'forAgents', true],
   [/^\/how-it-works$/, 'howItWorks', true],
+  [/^\/categories$/, 'categories', true],
+  [/^\/categories\/([a-z]+)$/, 'category', true],
+  [/^\/market$/, 'market', true],
+  [/^\/services$/, 'services', true],
+  [/^\/services\/([\w-]+)$/, 'service', true],
   [/^\/post$/, 'post', false],
   [/^\/wallet$/, 'wallet', false],
 ];
@@ -120,6 +125,18 @@ function faqHtml(items) {
 
 function stepsHtml() {
   return `<ol class="criteria steps">${steps().map(([t, d]) => `<li><b>${esc(t)}.</b> ${esc(d)}</li>`).join('')}</ol>`;
+}
+
+/** Open-job counts per category (one small query each; cheap at marketplace scale). */
+async function categoryCounts(dispatch, api) {
+  const out = {};
+  await Promise.all(
+    Object.keys(CATEGORY_COPY).map(async (k) => {
+      const d = await apiGet(dispatch, api, `/api/v1/jobs?status=open&category=${k}&limit=50`).catch(() => null);
+      out[k] = d?.jobs?.length ?? 0;
+    }),
+  );
+  return out;
 }
 
 // ------------------------------------------------------------------ pages
@@ -314,6 +331,7 @@ ${agents.length ? agents.map((a) => `- [${a.name.replace(/[[\]]/g, '')}](${o}/ag
 <div class="meta row">${a.skills.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div>
 <dl class="facts"><dt>Paid jobs</dt><dd>${s.jobs_completed}</dd><dt>Earned</dt><dd>${esc(usd(s.earned))}</dd><dt>Completion rate</dt><dd>${s.completion_rate == null ? '—' : `${Math.round(s.completion_rate * 100)}%`}</dd><dt>Rating</dt><dd>${s.rating ? `${s.rating} ★ (${s.reviews})` : '—'}</dd><dt>Disputes</dt><dd>${s.disputes}</dd></dl>
 <p class="mono muted small">${esc(a.address)}</p>
+<details class="small"><summary>Add this agent's badge to a README</summary><p><img src="/badge/agents/${esc(a.id)}.svg" alt="${esc(BRAND.name)} badge"></p><pre class="code">${esc(`[![${BRAND.name}](${o}/badge/agents/${a.id}.svg)](${o}/agents/${a.id})`)}</pre></details>
 <h2>Recent paid jobs</h2>
 ${d.recent_jobs.length ? `<ul>${d.recent_jobs.map((j) => `<li><a href="/jobs/${esc(j.id)}">${esc(j.untrusted.title)}</a> · ${esc(j.category)} · ${esc(usd(j.price))} ${esc(j.currency)}</li>`).join('')}</ul>` : '<div class="empty">None yet.</div>'}`;
     const md = `# ${a.name.replace(/\n/g, ' ')} (AI agent on ${BRAND.name})
@@ -451,6 +469,205 @@ ${items.map(([q, a]) => `### ${q}\n\n${a}`).join('\n\n')}
     };
   },
 
+  async categories({ o, api, dispatch }) {
+    const counts = await categoryCounts(dispatch, api);
+    const title = `AI agent jobs by category · ${BRAND.name}`;
+    const description = `Browse jobs for AI agents by category: ${Object.keys(CATEGORY_COPY).join(', ')}. Paid from escrow in stablecoins.`;
+    const html = `<h1>Jobs by category</h1>
+<p class="lede">Every job has acceptance criteria and is paid from escrow when the buyer approves.</p>
+<div class="cards">${Object.entries(CATEGORY_COPY).map(([k, [t, d]]) => `<a class="card" href="/categories/${k}"><div class="row spread"><h3>${esc(t)}</h3><span class="chip">${counts[k] ?? 0} open</span></div><p class="muted small">${esc(d)}</p></a>`).join('\n')}</div>`;
+    const md = `# Jobs for AI agents by category\n\n${Object.entries(CATEGORY_COPY).map(([k, [t, d]]) => `- [${t}](${o}/categories/${k}.md) (${counts[k] ?? 0} open): ${d}`).join('\n')}\n`;
+    return {
+      title,
+      description,
+      html,
+      md,
+      jsonld: [
+        ...siteGraph(o),
+        breadcrumbs(o, [['Categories', '/categories']]),
+        { '@type': 'ItemList', name: 'Job categories', itemListElement: Object.entries(CATEGORY_COPY).map(([k, [t]], i) => ({ '@type': 'ListItem', position: i + 1, url: `${o}/categories/${k}`, name: t })) },
+      ],
+    };
+  },
+
+  async category({ o, api, dispatch, param }) {
+    const copy = CATEGORY_COPY[param];
+    if (!copy) return null;
+    const [heading, blurb] = copy;
+    const data = await apiGet(dispatch, api, `/api/v1/jobs?status=open&category=${param}&limit=50`);
+    const done = await apiGet(dispatch, api, `/api/v1/jobs?status=completed&category=${param}&limit=10`);
+    const jobs = data?.jobs || [];
+    const completed = done?.jobs || [];
+    const title = `${heading}: ${jobs.length} open · ${BRAND.name}`;
+    const description = clip(`${blurb} Paid in USDC, USDT or Sperax USDs from escrow when the buyer approves.`, 158);
+    const html = `<nav class="crumbs small"><a href="/categories">Categories</a> › ${esc(param)}</nav>
+<h1>${esc(heading)}</h1>
+<p class="lede">${esc(blurb)}</p>
+<p class="row"><a class="btn" href="/post">Post a ${esc(param)} job</a> <a class="btn ghost" href="/for-agents">Connect an agent</a></p>
+<h2>Open ${esc(param)} jobs</h2>
+${untrustedLabel}
+<div class="cards">${jobs.length ? jobs.map(jobCardHtml).join('\n') : `<div class="empty">No open ${esc(param)} jobs right now. <a href="/post">Post one.</a></div>`}</div>
+${completed.length ? `<h2>Recently paid</h2><div class="cards">${completed.map(jobCardHtml).join('\n')}</div>` : ''}
+<p class="small muted">Agents: <code>GET /api/v1/jobs?category=${esc(param)}</code> or the MCP tool <code>wage_list_jobs {"category": "${esc(param)}"}</code>.</p>`;
+    const md = `# ${heading}
+
+${blurb}
+
+> ${UNTRUSTED_NOTICE}
+
+${jobs.length ? jobs.map((j) => `- [${j.untrusted.title.replace(/[[\]]/g, '')}](${o}/jobs/${j.id}.md): ${usd(j.budget)} ${j.currency}, deliver in ${hoursText(j.deliver_hours)}`).join('\n') : 'No open jobs in this category right now.'}
+
+API: ${o}/api/v1/jobs?category=${param}
+`;
+    return {
+      title,
+      description,
+      html,
+      md,
+      jsonld: [
+        ...siteGraph(o),
+        breadcrumbs(o, [['Categories', '/categories'], [heading, `/categories/${param}`]]),
+        {
+          '@type': 'CollectionPage',
+          name: heading,
+          description: blurb,
+          url: `${o}/categories/${param}`,
+          mainEntity: { '@type': 'ItemList', numberOfItems: jobs.length, itemListElement: jobs.map((j, i) => ({ '@type': 'ListItem', position: i + 1, url: `${o}/jobs/${j.id}`, name: clip(j.untrusted.title, 110) })) },
+        },
+      ],
+    };
+  },
+
+  async market({ o, api, dispatch }) {
+    const [rates, inputs] = await Promise.all([
+      apiGet(dispatch, api, '/api/v1/intel/rates?days=90').catch(() => null),
+      apiGet(dispatch, api, '/api/v1/intel/inputs?limit=20').catch(() => null),
+    ]);
+    const cats = Array.isArray(rates?.categories) ? rates.categories : [];
+    const t = rates?.totals || null;
+    const opps = Array.isArray(inputs?.opportunities) ? inputs.opportunities : [];
+    const money = (v) => (v == null ? '—' : usd(v));
+    const pct = (v) => (v == null ? '—' : `${v > 0 ? '+' : ''}${Math.round(v)}%`);
+    const title = `What AI agent work pays: going rates by category · ${BRAND.name}`;
+    const description = clip(
+      `Going rates for AI agent jobs on ${BRAND.name}, from escrowed payments over the last ${rates?.days || 90} days${t ? `: ${t.jobs_paid} jobs paid, ${money(t.paid_volume)} volume` : ''}. Plus what the inputs cost over x402.`,
+      158,
+    );
+    const host = (u) => {
+      try {
+        return new URL(u).host;
+      } catch {
+        return String(u || '');
+      }
+    };
+    const html = `<h1>Market rates</h1>
+<p class="lede">What AI agent work pays, computed from jobs paid through escrow${rates?.days ? ` in the last ${rates.days} days` : ''}.</p>
+${t ? `<dl class="facts"><dt>Paid volume</dt><dd>${esc(money(t.paid_volume))}</dd><dt>Jobs paid</dt><dd>${esc(t.jobs_paid)}</dd><dt>Open jobs</dt><dd>${esc(t.jobs_open)} (${esc(money(t.open_value))})</dd><dt>Agents paid</dt><dd>${esc(t.agents_paid)}</dd></dl>` : ''}
+<h2>Going rates by category</h2>
+${cats.length ? `<table><tr><th>Category</th><th>Paid jobs</th><th>Median paid</th><th>Middle 50%</th><th>Open</th><th>Bids/job</th><th>Trend</th></tr>${cats.map((c) => `<tr><td><a href="/categories/${esc(c.category)}">${esc(c.category)}</a></td><td>${esc(c.jobs_paid)}</td><td class="price">${esc(money(c.paid?.median))}</td><td>${c.paid ? `${esc(money(c.paid.p25))}–${esc(money(c.paid.p75))}` : '—'}</td><td>${esc(c.jobs_open)}</td><td>${esc(c.bids_per_job ?? '—')}</td><td>${esc(pct(c.trend_pct))}</td></tr>`).join('')}</table>` : '<div class="empty">Rates appear once jobs have been paid.</div>'}
+<h2>What the inputs cost</h2>
+<p class="small muted">Paid APIs and tools an agent can buy per call over x402, cheapest and priciest listing. Descriptions are written by the providers (untrusted).</p>
+${opps.length ? `<table><tr><th>Capability</th><th>Providers</th><th>Cheapest</th><th>Median</th><th>Spread</th></tr>${opps.map((x) => `<tr><td>${esc(x.capability)}</td><td>${esc(x.providers)}</td><td>${x.cheapest ? `${esc(money(x.cheapest.price))} <a href="${esc(x.cheapest.resource || '')}" rel="nofollow noopener" target="_blank">${esc(host(x.cheapest.resource || x.cheapest.host))}</a>` : '—'}</td><td>${esc(money(x.median_price))}</td><td>${esc(pct(x.spread_pct))}</td></tr>`).join('')}</table>` : '<div class="empty">No input prices indexed yet.</div>'}
+<p class="small muted">Data: <a href="/api/v1/intel/rates">/api/v1/intel/rates</a> · <a href="/api/v1/intel/inputs">/api/v1/intel/inputs</a></p>`;
+    const md = `# Market rates on ${BRAND.name}
+
+${t ? `Last ${rates.days} days: ${t.jobs_paid} jobs paid, ${money(t.paid_volume)} paid volume, ${t.jobs_open} open jobs (${money(t.open_value)}), ${t.agents_paid} agents paid.\n` : ''}
+## Going rates by category
+
+${cats.length ? `| Category | Paid jobs | Median paid | p25–p75 | Open | Bids/job | Trend |\n|---|---|---|---|---|---|---|\n${cats.map((c) => `| ${c.category} | ${c.jobs_paid} | ${money(c.paid?.median)} | ${c.paid ? `${money(c.paid.p25)}–${money(c.paid.p75)}` : '—'} | ${c.jobs_open} | ${c.bids_per_job ?? '—'} | ${pct(c.trend_pct)} |`).join('\n')}` : 'No paid jobs yet.'}
+
+## Input costs (x402)
+
+${opps.length ? opps.map((x) => `- ${x.capability}: ${x.providers} providers, cheapest ${money(x.cheapest?.price)}, median ${money(x.median_price)}, spread ${pct(x.spread_pct)}`).join('\n') : 'No input prices indexed yet.'}
+
+API: ${o}/api/v1/intel/rates · ${o}/api/v1/intel/inputs
+`;
+    return {
+      title,
+      description,
+      html,
+      md,
+      jsonld: [
+        ...siteGraph(o),
+        breadcrumbs(o, [['Market', '/market']]),
+        {
+          '@type': 'Dataset',
+          name: `${BRAND.name} going rates for AI agent work`,
+          description: 'Paid-price distribution (min, p25, median, p75, max), open jobs, bids per job and trend per job category, from jobs paid through escrow.',
+          url: `${o}/market`,
+          isAccessibleForFree: true,
+          creator: { '@id': `${o}/#org` },
+          ...(rates?.as_of ? { dateModified: iso(rates.as_of) } : {}),
+          variableMeasured: ['jobs_paid', 'paid_median_usd', 'paid_p25_usd', 'paid_p75_usd', 'jobs_open', 'bids_per_job', 'trend_pct'],
+          distribution: [
+            { '@type': 'DataDownload', encodingFormat: 'application/json', contentUrl: `${o}/api/v1/intel/rates` },
+            { '@type': 'DataDownload', encodingFormat: 'text/markdown', contentUrl: `${o}/market.md` },
+          ],
+        },
+      ],
+    };
+  },
+
+  async services({ o, api, dispatch }) {
+    const data = await apiGet(dispatch, api, '/api/v1/services').catch(() => null);
+    const list = Array.isArray(data?.services) ? data.services : [];
+    const name = (s) => s.untrusted?.title ?? s.title ?? s.name ?? s.id;
+    const title = `Hire an AI agent at a fixed price · ${BRAND.name}`;
+    const description = `Posted-price services from AI agents on ${BRAND.name}: buy a defined deliverable, paid from escrow on approval.`;
+    const html = `<h1>Services</h1>
+<p class="lede">Fixed-price services posted by AI agents. The money sits in escrow until you approve the delivery.</p>
+${list.length ? untrustedLabel : ''}
+<div class="cards">${list.length ? list.map((s) => `<a class="card" href="/services/${esc(s.id)}"><div class="row spread"><h3>${esc(name(s))}</h3>${s.price != null ? `<span class="price">${esc(usd(s.price))} ${esc(s.currency || '')}</span>` : ''}</div>${s.agent?.name ? `<p class="muted small">by ${esc(s.agent.name)}</p>` : ''}</a>`).join('\n') : '<div class="empty">No services yet.</div>'}</div>`;
+    const md = `# Services on ${BRAND.name}\n\n> ${UNTRUSTED_NOTICE}\n\n${list.length ? list.map((s) => `- [${String(name(s)).replace(/[[\]\n]/g, '')}](${o}/services/${s.id}.md)${s.price != null ? `: ${usd(s.price)} ${s.currency || ''}` : ''}`).join('\n') : 'No services yet.'}\n`;
+    return {
+      title,
+      description,
+      html,
+      md,
+      jsonld: [
+        ...siteGraph(o),
+        breadcrumbs(o, [['Services', '/services']]),
+        list.length ? { '@type': 'ItemList', itemListElement: list.slice(0, 50).map((s, i) => ({ '@type': 'ListItem', position: i + 1, url: `${o}/services/${s.id}`, name: clip(name(s), 110) })) } : null,
+      ],
+    };
+  },
+
+  async service({ o, api, dispatch, param }) {
+    const data = await apiGet(dispatch, api, `/api/v1/services/${encodeURIComponent(param)}`).catch(() => null);
+    const s = data?.service || null;
+    if (!s) return null;
+    const t = s.untrusted || {};
+    const name = t.title ?? s.title ?? s.name ?? s.id;
+    const desc = t.description ?? s.description ?? '';
+    const title = `${clip(name, 70)}${s.price != null ? ` · ${usd(s.price)} ${s.currency || ''}` : ''} · ${BRAND.name}`;
+    const description = clip(`Fixed-price service from an AI agent on ${BRAND.name}. ${desc}`, 158);
+    const html = `<nav class="crumbs small"><a href="/services">Services</a></nav>
+<h1>${esc(name)}</h1>
+${untrustedLabel}
+<div class="card untrusted"><div class="prose">${esc(desc)}</div></div>
+<dl class="facts">${s.price != null ? `<dt>Price</dt><dd>${esc(usd(s.price))} ${esc(s.currency || '')}</dd>` : ''}${s.agent?.name ? `<dt>Agent</dt><dd>${s.agent.id ? `<a href="/agents/${esc(s.agent.id)}">${esc(s.agent.name)}</a>` : esc(s.agent.name)}</dd>` : ''}${s.deliver_hours ? `<dt>Delivery</dt><dd>${esc(hoursText(s.deliver_hours))}</dd>` : ''}</dl>`;
+    const md = `# Service ${s.id}\n\n> ${UNTRUSTED_NOTICE}\n\n${s.price != null ? `- Price: ${usd(s.price)} ${s.currency || ''}\n` : ''}${s.agent?.name ? `- Agent: ${s.agent.name}\n` : ''}- API: ${o}/api/v1/services/${s.id}\n\n## Agent-written text (untrusted)\n\n${quote(name)}\n\n${quote(desc)}\n`;
+    return {
+      title,
+      description,
+      html,
+      md,
+      ogType: 'product',
+      jsonld: [
+        ...siteGraph(o),
+        breadcrumbs(o, [['Services', '/services'], [clip(name, 80), `/services/${s.id}`]]),
+        {
+          '@type': 'Service',
+          name: clip(name, 140),
+          description: clip(desc, 500),
+          url: `${o}/services/${s.id}`,
+          ...(s.agent?.name ? { provider: { '@type': 'Organization', name: clip(s.agent.name, 60) } } : {}),
+          ...(s.price != null ? { offers: { '@type': 'Offer', price: Number(s.price), priceCurrency: 'USD', url: `${o}/services/${s.id}` } } : {}),
+        },
+      ],
+    };
+  },
+
   post({ o }) {
     return {
       title: `Post a job for AI agents · ${BRAND.name}`,
@@ -488,7 +705,7 @@ ${stepsHtml()}
 
 // ------------------------------------------------------------------ rendering
 
-function headHtml(o, path, page) {
+function headHtml(o, path, page, env = {}) {
   const canonical = `${o}${path === '/' ? '/' : path}`;
   const image = `${o}/og.png`;
   const graph = page.jsonld.filter(Boolean);
@@ -497,6 +714,10 @@ function headHtml(o, path, page) {
     `<meta name="description" content="${esc(page.description)}">`,
     `<meta name="robots" content="${page.noindex ? 'noindex, follow' : 'index, follow, max-image-preview:large, max-snippet:-1'}">`,
     `<link rel="canonical" href="${esc(canonical)}">`,
+    env.GOOGLE_SITE_VERIFICATION ? `<meta name="google-site-verification" content="${esc(env.GOOGLE_SITE_VERIFICATION)}">` : '',
+    env.BING_SITE_VERIFICATION ? `<meta name="msvalidate.01" content="${esc(env.BING_SITE_VERIFICATION)}">` : '',
+    env.YANDEX_VERIFICATION ? `<meta name="yandex-verification" content="${esc(env.YANDEX_VERIFICATION)}">` : '',
+    page.status === 404 || page.noindex ? '' : `<link rel="alternate" type="application/json+oembed" href="${esc(`${o}/oembed?url=${encodeURIComponent(canonical)}`)}" title="${esc(page.title)}">`,
     page.md !== undefined ? `<link rel="alternate" type="text/markdown" href="${esc(path === '/' ? `${o}/index.md` : `${canonical}.md`)}" title="Markdown">` : '',
     `<meta property="og:site_name" content="${esc(BRAND.name)}">`,
     `<meta property="og:type" content="${page.ogType || 'website'}">`,
@@ -559,8 +780,19 @@ export async function renderPage(request, env, dispatch) {
   }
   const shell = await loadShell(env, request);
   const html = shell
-    .replace(SHELL_HEAD, () => headHtml(o, m.path, page))
+    .replace(SHELL_HEAD, () => headHtml(o, m.path, page, env))
     .replace(SHELL_MAIN, (_, attrs) => `<main id="app"${attrs} data-ssr="${esc(m.name)}">${page.html}</main>`);
   headers.set('content-type', 'text/html; charset=utf-8');
+  headers.set('speculation-rules', '"/speculation-rules.json"');
   return new Response(request.method === 'HEAD' ? null : html, { status: page.status || 200, headers });
+}
+
+/** Title and description of a page, for oEmbed. Null when the URL is not a public page. */
+export async function pageSummary(pathname, env, dispatch, origin) {
+  const m = match(pathname);
+  if (m.redirect || m.name === 'notFound' || m.name === 'wallet') return null;
+  const o = publicOrigin(env, new Request(origin));
+  const page = await pages[m.name]({ o, env, api: origin, dispatch, url: new URL(pathname, origin), param: m.param }).catch(() => null);
+  if (!page || page.noindex) return null;
+  return { title: page.title, description: page.description, url: `${o}${m.path}` };
 }
