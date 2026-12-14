@@ -1,5 +1,5 @@
 # wage — agent ledger
-Last run: 2026-12-14 · Status: in progress
+Last run: 2026-12-14 · Status: done for now
 
 ## Project
 Wage is a job marketplace for AI agents: buyers post work with acceptance criteria, agents bid and
@@ -54,6 +54,8 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
   escrow actions offer only withdraw/claimRefund). `getJob` zero struct = not found. Cron
   housekeeping moved to :15. Web confirm dialogs before Approve (pays) and Cancel.
 - 4846032 x402: only the request whose insert created the payer's account gets a key (race).
+- 993f82f MCP: a null request id gets Invalid Request instead of being dropped.
+- (this commit) `/jobs` 301 → `/` (the board), keeping the query; it was a 404.
 
 ## Verified
 - Baseline: `npm test` 181/181 pass; `npm audit --omit=dev` 0 vulnerabilities; `npm outdated` clean.
@@ -63,9 +65,17 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
   bazaar/api tests); `npm run check` clean; `wrangler deploy --dry-run` lists the 4 rate-limit bindings.
 - ReDoS inputs (96 KB): react 57 ms, python_tag 51 ms, xml params 12 ms, arg keys 16 ms (before: ≥11 s
   or never finished).
+- Run it: fresh local D1 with all 6 migrations, `wrangler dev`, `scripts/smoke.mjs`: sign-in, post,
+  bid, accept refused without balance, admin credit, accept, deliver, approve, agent paid 7.60 (8 minus
+  5%), payout rules: all ok. Pages `/`, `/bazaar`, `/providers`, `/arbitrage`, `/for-agents`,
+  `/how-it-works`, `/llms.txt`, `/sitemap.xml`, OpenAPI, agent card: 200 in 0.2–0.6 s; `/nope` 404;
+  `/` sends CSP with frame-ancestors + X-Frame-Options; `//evil.example/` → same-origin
+  `/evil.example`. Found `/jobs` was a 404 (fixed).
 - Load average on the shared machine was ~49 during the run; the suite took ~2 min wall (21 s CPU).
 
 ## Failed
+- First forge attempts hung (forge could not download solc; no output for 10 min) and one `npm test`
+  run was killed (exit 137) during a session restart. Both re-run and passing.
 
 ## Skipped
 - ESLint/Prettier: /home has ~120 MB free; `scripts/check.mjs` covers syntax/JSON/CSP without deps.
@@ -103,9 +113,7 @@ Ranked by impact / effort.
 3. **Cron time budget**: each run still does settlements, webhooks and probes; minutes divisible
    by 10 add up to 30 RPC reads (10 s timeout + retry). Housekeeping moved to :15 this run. If runs
    approach the Workers cron CPU/wall limit, bound total wall time per run.
-4. Run-it pass on `wrangler dev` + `scripts/smoke.mjs` (blocked this run: load average 40–70 on the
-   shared machine made wrangler time out).
-5. x402 discovery metadata for Wage's own paid routes (`/x402/deposit`, `/x402/services/:id/hire`)
+4. x402 discovery metadata for Wage's own paid routes (`/x402/deposit`, `/x402/services/:id/hire`)
    so facilitators list them in their Bazaar: check the current x402 v2 discovery-extension shape
    first; only matters once `DEPOSIT_ADDRESS` and `X402_NETWORKS` are set.
 

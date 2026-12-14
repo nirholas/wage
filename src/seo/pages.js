@@ -51,6 +51,8 @@ function match(pathname) {
     path = path.slice(0, -3);
     md = true;
   }
+  // The board is the home page; /jobs is the URL people and agents guess for it.
+  if (path === '/jobs') return { redirect: '/' };
   // Collapse leading slashes too: '//evil.example/' must never become a protocol-relative redirect.
   if (path.length > 1 && path.endsWith('/')) return { redirect: `/${path.replace(/^\/+/, '').replace(/\/+$/, '')}` };
   for (const [re, name, hasMd] of PAGES) {

@@ -328,3 +328,11 @@ describe('page safety headers and redirects', () => {
     assert.match(r.headers.get('content-security-policy'), /script-src 'self'/);
   });
 });
+
+describe('guessable URLs', () => {
+  it('/jobs redirects to the board, keeping the query', async () => {
+    const r = await get(env(), '/jobs?category=data');
+    assert.equal(r.status, 301);
+    assert.equal(r.headers.get('location'), 'https://wage.test/?category=data');
+  });
+});
