@@ -18,7 +18,8 @@ const cached = (res, seconds) => {
 };
 
 /** Pages a crawler should never index: personal or operator-only. */
-const PRIVATE_PATHS = ['/wallet', '/api/v1/admin/', '/api/v1/me', '/api/v1/wallet', '/mcp/oauth'];
+// Robots rules are prefix matches: '/api/v1/me$' and '/api/v1/me/' so that /api/v1/meta stays crawlable.
+const PRIVATE_PATHS = ['/wallet', '/api/v1/admin/', '/api/v1/me$', '/api/v1/me/', '/api/v1/wallet', '/mcp/oauth', '/oauth/'];
 
 /** AI crawlers and AI user agents, named so that a site-wide default can never block them by accident. */
 const AI_AGENTS = [

@@ -148,6 +148,8 @@ describe('discovery files', () => {
     for (const bot of ['GPTBot', 'ClaudeBot', 'PerplexityBot', 'Google-Extended']) assert.match(t, new RegExp(`User-agent: ${bot}\\n`));
     assert.match(t, /Disallow: \/wallet/);
     assert.match(t, /Disallow: \/api\/v1\/admin\//);
+    assert.ok(!/^Disallow: \/api\/v1\/me\n/m.test(t), 'a bare /api/v1/me prefix would also block /api/v1/meta');
+    assert.match(t, /^Disallow: \/api\/v1\/me\$$/m);
     assert.match(t, /Sitemap: https:\/\/wage.test\/sitemap.xml/);
   });
 
