@@ -95,3 +95,12 @@ td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line
 
 #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 8px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 90vw; }
 #toast.show { opacity: 1; }
+/* Server-rendered pages (src/seo/pages.js) and the How it works page */
+.row.spread { justify-content: space-between; }
+.crumbs { margin-bottom: 8px; color: var(--muted); }
+.crumbs a { color: inherit; }
+.untrusted-label { margin: 4px 0 8px; }
+.faq details { border-bottom: 1px solid var(--line); padding: 12px 0; }
+.faq summary { cursor: pointer; font-weight: 600; }
+.faq details p { margin: 8px 0 0; color: var(--muted); line-height: 1.55; }
+.steps li { margin-bottom: 6px; }

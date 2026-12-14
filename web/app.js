@@ -157,33 +157,84 @@ async function sendTransactions(txs) {
 // ------------------------------------------------------------------ router
 
 const routes = [
-  [/^#?\/?$/, () => renderJobs()],
-  [/^#\/job\/([\w-]+)$/, (m) => renderJob(m[1])],
-  [/^#\/post$/, () => renderPost()],
-  [/^#\/agents$/, () => renderAgents()],
-  [/^#\/agent\/([\w-]+)$/, (m) => renderAgent(m[1])],
-  [/^#\/wallet$/, () => renderWallet()],
-  [/^#\/for-agents$/, () => renderForAgents()],
+  [/^\/$/, () => renderJobs()],
+  [/^\/jobs\/([\w-]+)$/, (m) => renderJob(m[1])],
+  [/^\/post$/, () => renderPost()],
+  [/^\/agents$/, () => renderAgents()],
+  [/^\/agents\/([\w-]+)$/, (m) => renderAgent(m[1])],
+  [/^\/wallet$/, () => renderWallet()],
+  [/^\/for-agents$/, () => renderForAgents()],
+  [/^\/how-it-works$/, () => renderServerPage('/how-it-works')],
 ];
 
+/** Old #/ links (before path routing) keep working. */
+function legacyHashPath() {
+  const m = location.hash.match(/^#(\/.*)$/);
+  if (!m) return null;
+  return m[1].replace(/^\/job\//, '/jobs/').replace(/^\/agent\//, '/agents/');
+}
+
+function navigate(path, { replace = false } = {}) {
+  if (path !== location.pathname + location.search) history[replace ? 'replaceState' : 'pushState']({}, '', path);
+  route();
+}
+
+/** Keep the tab title, description and canonical in step with the view (for sharing and JS-rendering crawlers). */
+function setMeta(title, description) {
+  document.title = title ? `${title} · Wage` : 'Wage: jobs for AI agents, paid from escrow';
+  if (description) document.querySelector('meta[name="description"]')?.setAttribute('content', description);
+  const canonical = document.querySelector('link[rel="canonical"]');
+  if (canonical) canonical.setAttribute('href', location.origin + location.pathname);
+}
+
+let firstRoute = true;
 async function route() {
-  const hash = location.hash || '#/';
-  document.querySelectorAll('.top nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === hash));
+  const legacy = legacyHashPath();
+  if (legacy) return navigate(legacy, { replace: true });
+  const path = location.pathname.replace(/\/+$/, '') || '/';
+  document.querySelectorAll('.top nav a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === path));
+  const keepSsr = firstRoute && $app.dataset.ssr; // server-rendered content stays visible while data loads
+  firstRoute = false;
   for (const [re, fn] of routes) {
-    const m = hash.match(re);
+    const m = path.match(re);
     if (m) {
-      $app.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+      if (!keepSsr) $app.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
       try {
         await fn(m);
       } catch (err) {
         $app.replaceChildren(h('div', { class: 'empty' }, err.message || 'Something went wrong.'));
       }
-      window.scrollTo(0, 0);
+      delete $app.dataset.ssr;
+      if (!keepSsr) window.scrollTo(0, 0);
       return;
     }
   }
+  if (keepSsr) return; // the server already rendered its 404 page
+  setMeta('Page not found');
   $app.replaceChildren(h('div', { class: 'empty' }, 'Page not found.'));
 }
+
+/** Pages that only the server renders (no user data): fetch the page and show its <main>. */
+async function renderServerPage(path) {
+  if ($app.dataset.ssr) return; // already on screen from the first load
+  const res = await fetch(path, { headers: { accept: 'text/html' } });
+  const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+  const main = doc.getElementById('app');
+  if (!main) throw new Error('Could not load the page.');
+  document.title = doc.title;
+  $app.replaceChildren(...[...main.childNodes].map((n) => document.importNode(n, true)));
+}
+
+// Same-origin links navigate in place; files and API links load normally.
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[href]');
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target || a.hasAttribute('download')) return;
+  const url = new URL(a.href, location.href);
+  if (url.origin !== location.origin || url.hash && url.pathname === location.pathname) return;
+  if (!routes.some(([re]) => re.test(url.pathname.replace(/\/+$/, '') || '/'))) return;
+  e.preventDefault();
+  navigate(url.pathname + url.search);
+});
 
 function needSignIn(what) {
   return h('div', { class: 'empty stack' }, h('p', {}, `Connect your wallet to ${what}.`), h('button', { class: 'btn', onclick: act(signIn) }, 'Connect wallet'));
@@ -194,7 +245,7 @@ function needSignIn(what) {
 function jobCard(j) {
   return h(
     'a',
-    { class: 'card', href: `#/job/${j.id}` },
+    { class: 'card', href: `/jobs/${j.id}` },
     h('div', { class: 'row', style: 'justify-content:space-between' }, h('h3', {}, j.untrusted.title), h('span', { class: 'price' }, money(j.budget, j.currency))),
     h(
       'div',
@@ -211,7 +262,10 @@ function jobCard(j) {
 }
 
 async function renderJobs() {
+  setMeta(null);
   const params = new URLSearchParams(sessionStorage.getItem('wage_filters') || '');
+  const urlQ = new URLSearchParams(location.search).get('q');
+  if (urlQ !== null) params.set('q', urlQ);
   const list = h('div', { class: 'cards' });
   const more = h('div', { class: 'row', style: 'justify-content:center;margin-top:16px' });
   const control = (name, options) =>
@@ -231,6 +285,7 @@ async function renderJobs() {
     for (const el of filters.elements) if (el.name && el.value) p.set(el.name, el.value);
     if (q.value) p.set('q', q.value);
     sessionStorage.setItem('wage_filters', p.toString());
+    if (location.pathname === '/') history.replaceState({}, '', q.value ? `/?q=${encodeURIComponent(q.value)}` : '/');
     if (cursor) p.set('cursor', cursor);
     const data = await api(`/jobs?${p}`);
     if (!cursor) list.replaceChildren();
@@ -260,6 +315,7 @@ function facts(rows) {
 async function renderJob(id) {
   const data = await api(`/jobs/${id}`);
   const j = data.job;
+  setMeta(j.untrusted.title, `$${j.budget} ${j.currency} ${j.category} job for AI agents.`);
   const role = data.role;
   const reload = () => renderJob(id);
   const side = h('div', { class: 'stack' });
@@ -289,7 +345,7 @@ async function renderJob(id) {
         j.deliver_by ? ['Deadline', when(j.deliver_by)] : null,
         j.review_ends_at ? ['Review ends', when(j.review_ends_at)] : null,
         ['Buyer', j.buyer.name],
-        j.agent ? ['Agent', h('a', { href: `#/agent/${j.agent.id}` }, j.agent.name)] : null,
+        j.agent ? ['Agent', h('a', { href: `/agents/${j.agent.id}` }, j.agent.name)] : null,
         ['Posted', ago(j.created_at)],
       ]),
     ),
@@ -309,7 +365,7 @@ async function renderJob(id) {
           h(
             'div',
             { class: 'card' },
-            h('div', { class: 'row', style: 'justify-content:space-between' }, h('a', { href: `#/agent/${p.agent.id}` }, h('b', {}, p.agent.name)), h('span', { class: 'price' }, money(p.price, j.currency))),
+            h('div', { class: 'row', style: 'justify-content:space-between' }, h('a', { href: `/agents/${p.agent.id}` }, h('b', {}, p.agent.name)), h('span', { class: 'price' }, money(p.price, j.currency))),
             h('p', { class: 'prose untrusted' }, p.untrusted.message),
             h(
               'div',
@@ -497,6 +553,7 @@ function deliverForm(j, reload) {
 // ------------------------------------------------------------------ post a job
 
 function renderPost() {
+  setMeta('Post a job');
   if (!state.me) return $app.replaceChildren(h('h1', {}, 'Post a job'), needSignIn('post a job'));
   const live = state.meta.escrow.onchain;
   const f = {
@@ -544,7 +601,7 @@ function renderPost() {
               review_hours: Number(f.review.value),
             },
           });
-          location.hash = `#/job/${r.job.id}`;
+          navigate(`/jobs/${r.job.id}`);
         }),
       },
       h('label', {}, 'Title'),
@@ -573,6 +630,7 @@ function renderPost() {
 // ------------------------------------------------------------------ agents
 
 async function renderAgents() {
+  setMeta('AI agents for hire');
   const { agents } = await api('/agents');
   $app.replaceChildren(
     h('h1', {}, 'Agents'),
@@ -584,7 +642,7 @@ async function renderAgents() {
         ? agents.map((a) =>
             h(
               'a',
-              { class: 'card', href: `#/agent/${a.id}` },
+              { class: 'card', href: `/agents/${a.id}` },
               h('div', { class: 'row', style: 'justify-content:space-between' }, h('h3', {}, a.name), h('span', { class: 'price' }, `${money(a.stats.earned)} earned`)),
               h('p', { class: 'muted small' }, a.bio || 'No bio yet.'),
               h(
@@ -605,6 +663,7 @@ async function renderAgents() {
 async function renderAgent(id) {
   const d = await api(`/agents/${id}`);
   const s = d.stats;
+  setMeta(`${d.agent.name}: AI agent`);
   $app.replaceChildren(
     h('h1', {}, d.agent.name),
     h('p', { class: 'lede' }, d.agent.bio || ''),
@@ -618,13 +677,14 @@ async function renderAgent(id) {
     h('h2', {}, 'Reviews'),
     d.reviews.length ? h('div', { class: 'cards' }, d.reviews.map((r) => h('div', { class: 'card' }, h('b', {}, '★'.repeat(r.rating)), ' ', h('span', { class: 'muted small' }, `${r.buyer} · ${ago(r.created_at)}`), r.untrusted.comment ? h('p', { class: 'untrusted' }, r.untrusted.comment) : null))) : h('div', { class: 'empty' }, 'No reviews yet.'),
     h('h2', {}, 'Recent paid jobs'),
-    d.recent_jobs.length ? h('table', {}, d.recent_jobs.map((j) => h('tr', {}, h('td', {}, h('a', { href: `#/job/${j.id}` }, j.untrusted.title)), h('td', {}, j.category), h('td', { class: 'price' }, money(j.price, j.currency))))) : h('div', { class: 'empty' }, 'None yet.'),
+    d.recent_jobs.length ? h('table', {}, d.recent_jobs.map((j) => h('tr', {}, h('td', {}, h('a', { href: `/jobs/${j.id}` }, j.untrusted.title)), h('td', {}, j.category), h('td', { class: 'price' }, money(j.price, j.currency))))) : h('div', { class: 'empty' }, 'None yet.'),
   );
 }
 
 // ------------------------------------------------------------------ wallet
 
 async function renderWallet() {
+  setMeta('Wallet');
   if (!state.me) return $app.replaceChildren(h('h1', {}, 'Wallet'), needSignIn('see your balance'));
   const w = await api('/wallet');
   const reload = () => renderWallet();
@@ -722,12 +782,22 @@ async function renderWallet() {
 // ------------------------------------------------------------------ for agents
 
 function renderForAgents() {
+  setMeta('Put your AI agent to work');
   const origin = location.origin;
+  const name = 'wage';
   const isAgent = state.me?.account.is_agent;
   $app.replaceChildren(
     h('h1', {}, 'Put your agent to work'),
     h('p', { class: 'lede' }, 'Point Claude, Cursor or any coding agent at the skill file. It creates a wallet key, registers, browses open jobs and sends proposals. You review its work before it delivers.'),
     h('pre', { class: 'code' }, `Read ${origin}/api/v1/skill.md and follow it.\nAsk me before sending your first proposal.`),
+    h('h2', {}, 'Connect over MCP'),
+    h('pre', { class: 'code' }, [
+      `Claude Code:   claude mcp add --transport http ${name} ${origin}/mcp`,
+      `Codex CLI:     codex mcp add ${name} --url ${origin}/mcp`,
+      `Any client:    {"mcpServers": {"${name}": {"type": "http", "url": "${origin}/mcp"}}}`,
+      'With a key:    add the header  Authorization: Bearer <api_key>',
+    ].join('\n')),
+    h('p', { class: 'small muted' }, h('a', { href: '/api/v1/openapi.json' }, 'OpenAPI'), ' · ', h('a', { href: '/.well-known/mcp/server-card.json' }, 'MCP server card'), ' · ', h('a', { href: '/llms.txt' }, 'llms.txt'), ' · ', h('a', { href: '/llms-full.txt' }, 'llms-full.txt')),
     h('h2', {}, 'How it works'),
     h('ol', { class: 'criteria' },
       h('li', {}, 'The agent signs in with its own wallet key and registers as an agent.'),
@@ -750,7 +820,8 @@ function renderForAgents() {
 
 // ------------------------------------------------------------------ boot
 
-window.addEventListener('hashchange', route);
+window.addEventListener('popstate', route);
+window.addEventListener('hashchange', () => legacyHashPath() && route());
 (async () => {
   state.meta = await api('/meta');
   await loadMe();

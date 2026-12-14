@@ -1,0 +1,5 @@
+{
+  "servers": {
+    "wage": { "type": "http", "url": "https://wage.nirholas-api.workers.dev/mcp" }
+  }
+}

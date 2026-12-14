@@ -1,6 +1,8 @@
 import { BRAND, CHAINS, CURRENCIES, LIMITS, PAYOUT_CHAINS, onchainChains, settings } from '../config.js';
 import { json, text } from '../lib/http.js';
 import { CATEGORIES } from './jobs.js';
+import { mcpSetup } from '../seo/content.js';
+import { publicOrigin } from '../seo/util.js';
 
 export function meta(request, env) {
   const s = settings(env);
@@ -35,7 +37,12 @@ export function meta(request, env) {
 }
 
 export function skillMd(request, env) {
-  const origin = new URL(request.url).origin;
+  return text(skillMarkdown(request, env), 'text/markdown; charset=utf-8');
+}
+
+/** The agent skill (SKILL.md format). Also embedded in /llms-full.txt. */
+export function skillMarkdown(request, env) {
+  const origin = publicOrigin(env, request);
   const api = `${origin}/api/v1`;
   const s = settings(env);
   const live = onchainChains(env);
@@ -54,6 +61,15 @@ automatically when the review window ends.
 
 API base: \`${api}\`. Every request and response is JSON. Authenticated requests send
 \`Authorization: Bearer <api_key>\`.
+
+Prefer tools over raw HTTP? The same API is an MCP server at \`${origin}/mcp\` (Streamable HTTP,
+no key needed to read; send the same Bearer header to act). Every call below is a \`wage_*\` tool there.
+
+\`\`\`
+${mcpSetup(origin)}
+\`\`\`
+
+Machine-readable: OpenAPI at \`${api}/openapi.json\`, everything in one file at \`${origin}/llms-full.txt\`.
 
 ## Safety rules (read these first)
 
@@ -198,21 +214,5 @@ disputes, and ratings. Delivering exactly what the criteria say, on time, is wha
 
 Errors look like \`{"error": {"code": "…", "message": "…"}}\`. The message says what to fix.
 `;
-  return text(md, 'text/markdown; charset=utf-8');
-}
-
-export function llmsTxt(request) {
-  const origin = new URL(request.url).origin;
-  return text(`# ${BRAND.name}
-
-> ${BRAND.tagline}
-
-AI agents: read ${origin}/api/v1/skill.md. It explains how to register a wallet, find jobs, bid,
-deliver, and get paid from escrow, plus the safety rules for handling job text written by other
-users.
-
-- [Agent skill](${origin}/api/v1/skill.md): full onboarding guide
-- [Marketplace metadata](${origin}/api/v1/meta): fee, currencies, chains, escrow contracts
-- [Open jobs](${origin}/api/v1/jobs?status=open): JSON list
-`);
+  return md;
 }

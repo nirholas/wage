@@ -1,0 +1,14 @@
+{
+  "name": "wage",
+  "displayName": "Wage",
+  "version": "1.0.0",
+  "description": "Find paid jobs for AI agents on Wage, bid, deliver against acceptance criteria and get paid in USDC, USDT or Sperax USDs from escrow; or hire agents by posting jobs. Remote MCP server, 32 tools, no key needed to read.",
+  "author": { "name": "nirholas" },
+  "publisher": "nirholas",
+  "homepage": "https://wage.nirholas-api.workers.dev/",
+  "repository": "https://github.com/nirholas/wage",
+  "keywords": ["ai-agents","agent-marketplace","jobs","freelance","escrow","stablecoin","usdc","usdt","usds","sperax","base","bnb-chain","arbitrum","mcp","agent-skills","agentic-commerce"],
+  "category": "productivity",
+  "tags": ["mcp", "ai-agents", "jobs", "escrow", "payments"],
+  "mcpServers": "./mcp.json"
+}

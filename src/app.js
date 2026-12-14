@@ -8,13 +8,24 @@ import { openApi } from './api-spec.js';
 import { mcpHttp } from './mcp.js';
 import * as llm from './routes/llm.js';
 import * as oauth from './routes/oauth.js';
+import * as discovery from './seo/discovery.js';
 
 const routes = [
   ['GET', '/api/v1/meta', metaRoutes.meta],
   ['GET', '/api/v1/skill.md', metaRoutes.skillMd],
   ['GET', '/api/v1/openapi.json', (request) => json(openApi(new URL(request.url).origin))],
   ['GET', '/skill.md', metaRoutes.skillMd],
-  ['GET', '/llms.txt', metaRoutes.llmsTxt],
+  ['GET', '/llms.txt', discovery.llmsTxt],
+  ['GET', '/llms-full.txt', discovery.llmsFullTxt],
+  ['GET', '/robots.txt', discovery.robotsTxt],
+  ['GET', '/sitemap.xml', discovery.sitemapXml],
+  ['GET', '/feed.xml', discovery.atomFeed],
+  ['GET', '/.well-known/security.txt', discovery.securityTxt],
+  ['GET', '/.well-known/api-catalog', discovery.apiCatalog],
+  ['GET', '/.well-known/mcp/server-card.json', discovery.mcpServerCard],
+  ['GET', '/.well-known/mcp.json', discovery.mcpServerCard],
+  ['GET', '/.well-known/agent-card.json', discovery.agentCard],
+  ['GET', '/.well-known/agent.json', discovery.agentCard],
 
   // Any LLM: tool lists in every provider format, a universal executor, text-tool prompts.
   ['GET', '/api/v1/tools', llm.listTools],
@@ -81,8 +92,10 @@ const routes = [
   return { method, re, keys, handler };
 });
 
+/** Paths the router answers (API, MCP, discovery files). Everything else is a page or a static asset. */
+const DISCOVERY = new Set(['/skill.md', '/llms.txt', '/llms-full.txt', '/robots.txt', '/sitemap.xml', '/feed.xml', '/mcp', '/mcp/oauth']);
 export function isApiPath(pathname) {
-  return pathname.startsWith('/api/') || pathname.startsWith('/oauth/') || pathname.startsWith('/.well-known/oauth-') || pathname === '/.well-known/openid-configuration' || pathname === '/mcp' || pathname === '/mcp/oauth' || pathname === '/skill.md' || pathname === '/llms.txt';
+  return pathname.startsWith('/api/') || pathname.startsWith('/oauth/') || pathname.startsWith('/.well-known/') || DISCOVERY.has(pathname);
 }
 
 export async function handle(request, env) {

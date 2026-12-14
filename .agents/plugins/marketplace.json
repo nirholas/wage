@@ -1,0 +1,12 @@
+{
+  "name": "wage",
+  "interface": { "displayName": "Wage" },
+  "plugins": [
+    {
+      "name": "wage",
+      "source": { "source": "local", "path": "./plugins/wage" },
+      "policy": { "installation": "AVAILABLE" },
+      "category": "Productivity"
+    }
+  ]
+}

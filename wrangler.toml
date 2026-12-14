@@ -2,12 +2,14 @@ name = "wage"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 
-# Static site (web/) is served by Cloudflare; the Worker only runs for the API routes.
+# Static files (web/) are served by Cloudflare directly. Everything else runs the Worker: the API,
+# /mcp, discovery files (robots, sitemap, llms.txt, /.well-known) and the pages, which it renders with
+# per-page meta tags and content (src/seo/pages.js), plus a real 404 for unknown paths.
 [assets]
 directory = "./web"
 binding = "ASSETS"
-run_worker_first = ["/api/*", "/skill.md", "/llms.txt"]
-not_found_handling = "single-page-application"
+run_worker_first = ["/*", "!/app.js", "!/style.css", "!/og.png", "!/icons/*", "!/favicon.ico", "!/favicon.svg", "!/manifest.webmanifest"]
+not_found_handling = "none"
 
 [[d1_databases]]
 binding = "DB"
@@ -27,6 +29,11 @@ ENABLED_CHAINS = "base,bsc,arbitrum"
 ESCROW_ADDRESSES = "{}"
 # Platform wallet that receives deposits for platform-held escrow. Empty = deposits disabled.
 DEPOSIT_ADDRESS = ""
+# Discovery (all optional):
+#   PUBLIC_ORIGIN     canonical origin once a custom domain exists, e.g. "https://example.com"
+#                     (canonical tags, sitemap, feed and llms.txt then point there)
+#   SECURITY_CONTACT  "mailto:…" or "https://…" for /.well-known/security.txt (404 until set)
+#   INDEXNOW_KEY      enables IndexNow pings for new jobs (third-party, optional)
 
 # Secrets (wrangler secret put …):
 #   ADMIN_TOKEN            required for /api/v1/admin/*
