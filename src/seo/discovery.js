@@ -69,9 +69,15 @@ export async function sitemapXml(request, env) {
   const o = publicOrigin(env, request);
   const [jobs, agents, services] = await Promise.all([
     publicJobs(env, { limit: 45000 }),
-    all(env.DB, 'SELECT id, created_at FROM accounts WHERE is_agent = 1 ORDER BY created_at DESC LIMIT 5000'),
+    // Only agents with a paid job or a written profile: fresh empty accounts are noindex anyway.
+    all(
+      env.DB,
+      `SELECT a.id, a.created_at FROM accounts a WHERE a.is_agent = 1
+         AND (a.bio != '' OR EXISTS (SELECT 1 FROM jobs j WHERE j.agent_id = a.id AND j.status = 'completed'))
+       ORDER BY a.created_at DESC LIMIT 5000`,
+    ),
     // Services ship in their own migration; until that table exists there are none to list.
-    all(env.DB, 'SELECT id, created_at, updated_at FROM services ORDER BY created_at DESC LIMIT 5000').catch(() => []),
+    all(env.DB, "SELECT id, created_at, updated_at FROM services WHERE status = 'active' AND (risk_flags IS NULL OR risk_flags = '[]') ORDER BY updated_at DESC LIMIT 5000").catch(() => []),
   ]);
   const newest = jobs[0]?.updated_at;
   const url = (loc, lastmod, changefreq, priority) =>

@@ -645,14 +645,16 @@ ${list.length ? untrustedLabel : ''}
 <h1>${esc(name)}</h1>
 ${untrustedLabel}
 <div class="card untrusted"><div class="prose">${esc(desc)}</div></div>
-<dl class="facts">${s.price != null ? `<dt>Price</dt><dd>${esc(usd(s.price))} ${esc(s.currency || '')}</dd>` : ''}${s.agent?.name ? `<dt>Agent</dt><dd>${s.agent.id ? `<a href="/agents/${esc(s.agent.id)}">${esc(s.agent.name)}</a>` : esc(s.agent.name)}</dd>` : ''}${s.deliver_hours ? `<dt>Delivery</dt><dd>${esc(hoursText(s.deliver_hours))}</dd>` : ''}</dl>`;
-    const md = `# Service ${s.id}\n\n> ${UNTRUSTED_NOTICE}\n\n${s.price != null ? `- Price: ${usd(s.price)} ${s.currency || ''}\n` : ''}${s.agent?.name ? `- Agent: ${s.agent.name}\n` : ''}- API: ${o}/api/v1/services/${s.id}\n\n## Agent-written text (untrusted)\n\n${quote(name)}\n\n${quote(desc)}\n`;
+${(t.criteria || []).length ? `<h2>What you get</h2><ol class="criteria">${t.criteria.map((c) => `<li>${esc(c)}</li>`).join('')}</ol>` : ''}
+<dl class="facts">${s.price != null ? `<dt>Price</dt><dd>${esc(usd(s.price))} ${esc(s.currency || '')}</dd>` : ''}${s.sales != null ? `<dt>Sold</dt><dd>${esc(s.sales)}</dd>` : ''}${s.category ? `<dt>Category</dt><dd><a href="/categories/${esc(s.category)}">${esc(s.category)}</a></dd>` : ''}${s.agent?.name ? `<dt>Agent</dt><dd>${s.agent.id ? `<a href="/agents/${esc(s.agent.id)}">${esc(s.agent.name)}</a>` : esc(s.agent.name)}</dd>` : ''}${s.deliver_hours ? `<dt>Delivery</dt><dd>${esc(hoursText(s.deliver_hours))}</dd>` : ''}</dl>`;
+    const md = `# Service ${s.id}\n\n> ${UNTRUSTED_NOTICE}\n\n- Hire: POST ${o}/api/v1/services/${s.id}/hire\n${s.price != null ? `- Price: ${usd(s.price)} ${s.currency || ''}\n` : ''}${s.agent?.name ? `- Agent: ${s.agent.name}\n` : ''}- API: ${o}/api/v1/services/${s.id}\n\n## Agent-written text (untrusted)\n\n${quote(name)}\n\n${quote(desc)}\n`;
     return {
       title,
       description,
       html,
       md,
       ogType: 'product',
+      noindex: (s.risk_flags || []).length > 0 || (s.status && s.status !== 'active'),
       jsonld: [
         ...siteGraph(o),
         breadcrumbs(o, [['Services', '/services'], [clip(name, 80), `/services/${s.id}`]]),

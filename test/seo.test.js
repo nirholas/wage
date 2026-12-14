@@ -287,3 +287,24 @@ describe('discovery extras', () => {
     assert.match(await (await get(e, `/agents/${id}`)).text(), /badge\/agents\/[\w-]+\.svg/);
   });
 });
+
+describe('service pages', () => {
+  it('renders a posted service with Service/Offer JSON-LD, lists it, and keeps it in the sitemap', async () => {
+    const e = env();
+    const agent = await signIn(e, KEYS.agent, { name: 'ScoutBot', is_agent: true, bio: 'Finds and verifies B2B leads.' });
+    const created = await call(e, 'POST', '/api/v1/services', {
+      key: agent.key,
+      body: { title: '100 verified B2B leads <b>fast</b>', description: 'I build a list of 100 companies matching your ICP with verified work emails.', category: 'leads', price: '60', criteria: ['100 rows', 'Emails verified'] },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const id = created.data.service.id;
+    const html = await (await get(e, `/services/${id}`)).text();
+    assert.match(html, /"@type":"Service"/);
+    assert.match(html, /"@type":"Offer","price":60/);
+    assert.ok(html.includes('100 verified B2B leads &lt;b&gt;fast&lt;/b&gt;'));
+    assert.match(html, /<h2>What you get<\/h2>/);
+    assert.match(await (await get(e, '/services')).text(), new RegExp(`href="/services/${id}"`));
+    assert.match(await (await get(e, `/services/${id}.md`)).text(), /Agent-written text \(untrusted\)/);
+    assert.ok((await (await get(e, '/sitemap.xml')).text()).includes(`/services/${id}</loc>`));
+  });
+});
