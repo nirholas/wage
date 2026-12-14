@@ -140,6 +140,9 @@ export async function requestPayout(request, env) {
   const chain = method === 'crypto' ? enumOf(body.chain, Object.keys(CHAINS)) || PAYOUT_CHAINS[currency]?.[0] : null;
   const amount = parseUsd(body.amount, 'amount');
   if (amount < LIMITS.minPayoutMicros[method]) throw bad(`The minimum ${method} payout is $${formatUsd(LIMITS.minPayoutMicros[method])}.`);
+  if (method !== 'crypto' && settings(env).kycForFiat && !(acct.kyc_level >= 1)) {
+    throw new HttpError(403, 'kyc_required', 'Bank and Wise payouts need a verified identity on this marketplace. Contact the operator, or pay out in crypto.');
+  }
   const destination = cleanDestination(method, currency, chain, body.destination, acct);
   const id = newId('pay');
   const t = now();

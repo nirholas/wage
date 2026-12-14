@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { decodeFunctionData, getAddress } from 'viem';
-import { ESCROW_ABI, ERC20_ABI, escrowKey } from '../src/lib/chain.js';
+import { ESCROW_ABI, ERC20_ABI } from '../src/lib/chain.js';
 import { runCron } from '../src/cron.js';
 import { DEPOSIT, ESCROW, KEYS, call, makeEnv, setJob, signIn } from './helpers.js';
 
@@ -357,110 +357,135 @@ describe('rules and safety', () => {
   });
 });
 
-describe('on-chain escrow', () => {
+describe('on-chain escrow (ERC-8183 v2)', () => {
+  const USDC_SEPOLIA = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
   async function onchainSetup() {
     const env = makeEnv();
     const buyer = await signIn(env, KEYS.buyer, { name: 'Val' });
     const agent = await signIn(env, KEYS.agent, { name: 'StarterBot', is_agent: true });
     let chainJob = null;
-    env.CHAIN_READER = async () => chainJob ?? { status: 'None' };
+    env.CHAIN_READER = async () => chainJob;
     const setChain = (patch) => (chainJob = { ...(chainJob || {}), ...patch });
-    return { env, buyer, agent, setChain };
+    const funded = (extra = {}) => ({
+      jobId: '7', status: 'Funded', disputed: false, client: buyer.address, provider: agent.address, evaluator: buyer.address,
+      token: USDC_SEPOLIA, budget: 46_000_000n, settled: 0n, submittedAt: 0, expiredAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+      reviewWindow: 48 * 3600, feeBps: 500, ...extra,
+    });
+    return { env, buyer, agent, setChain, funded };
   }
 
-  it('hands the buyer approve + fund calldata, then follows the contract', async () => {
-    const { env, buyer, agent, setChain } = await onchainSetup();
+  it('hands the buyer approve + openJob calldata, then follows the contract', async () => {
+    const { env, buyer, agent, setChain, funded } = await onchainSetup();
     const job = { ...JOB, escrow_mode: 'onchain', chain: 'base-sepolia' };
     const { id, accept } = await postAndHire(env, buyer, agent, job);
     assert.equal(accept.status, 200, JSON.stringify(accept.data));
     assert.equal(accept.data.job.status, 'awaiting_funding');
+    assert.equal(accept.data.job.escrow.standard, 'ERC-8183');
     const fund = accept.data.escrow_actions.find((a) => a.action === 'fund');
     assert.equal(fund.transactions.length, 2);
-    const [approveTx, fundTx] = fund.transactions;
+    const [approveTx, openTx] = fund.transactions;
     assert.equal(approveTx.chain_id, 84532);
-    assert.equal(getAddress(approveTx.to), getAddress('0x036CbD53842c5426634e7929541eC2318f3dCF7e'));
+    assert.equal(getAddress(approveTx.to), getAddress(USDC_SEPOLIA));
     const ap = decodeFunctionData({ abi: ERC20_ABI, data: approveTx.data });
     assert.equal(getAddress(ap.args[0]), getAddress(ESCROW));
     assert.equal(ap.args[1], 46_000_000n);
-    const f = decodeFunctionData({ abi: ESCROW_ABI, data: fundTx.data });
-    assert.equal(f.functionName, 'fund');
-    assert.equal(getAddress(f.args[1]), agent.address);
-    assert.equal(f.args[3], 46_000_000n);
-    assert.equal(f.args[5], 48 * 3600);
-    const key = accept.data.job.escrow.key;
-    assert.equal(key, escrowKey(buyer.address, f.args[0]));
+    const o = decodeFunctionData({ abi: ESCROW_ABI, data: openTx.data });
+    assert.equal(o.functionName, 'openJob');
+    assert.equal(getAddress(o.args[0]), agent.address); // provider
+    assert.equal(getAddress(o.args[1]), buyer.address); // evaluator = buyer
+    assert.equal(o.args[3], `wage:${id}`);
+    assert.equal(o.args[6], 46_000_000n);
+    assert.equal(o.args[7], 48 * 3600);
+    assert.equal(o.args[8], accept.data.job.escrow.ref);
 
-    // agent sees no actions yet and must not start
     const agentView = await call(env, 'GET', `/api/v1/jobs/${id}/escrow`, { key: agent.key });
     assert.deepEqual(agentView.data.escrow_actions, []);
 
-    // nothing on-chain yet: sync is a no-op
     let s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
     assert.equal(s.data.job.status, 'awaiting_funding');
 
-    const deliverBy = Math.floor(Date.now() / 1000) + 24 * 3600;
-    setChain({
-      status: 'Funded', buyer: buyer.address, agent: agent.address, token: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
-      amount: 46_000_000n, reviewWindow: 48 * 3600, deliverBy, deliveredAt: 0, feeBps: 500,
-    });
+    setChain(funded());
     s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: agent.key });
     assert.equal(s.data.job.status, 'in_progress');
-    assert.equal(s.data.job.deliver_by, deliverBy);
-    assert.ok(s.data.escrow_actions.some((a) => a.action === 'mark_delivered'));
-    assert.ok(s.data.escrow_actions.some((a) => a.action === 'cancel'));
+    assert.equal(s.data.job.escrow.job_id, '7');
+    assert.ok(s.data.escrow_actions.some((a) => a.action === 'submit'));
+    assert.ok(s.data.escrow_actions.some((a) => a.action === 'withdraw'));
 
     const d = await call(env, 'POST', `/api/v1/jobs/${id}/deliver`, { key: agent.key, body: deliverBody });
-    const md = d.data.escrow_actions.find((a) => a.action === 'mark_delivered');
-    assert.equal(decodeFunctionData({ abi: ESCROW_ABI, data: md.transactions[0].data }).args[0], key);
+    const sub = d.data.escrow_actions.find((a) => a.action === 'submit');
+    const sd = decodeFunctionData({ abi: ESCROW_ABI, data: sub.transactions[0].data });
+    assert.equal(sd.functionName, 'submit');
+    assert.equal(sd.args[0], 7n);
 
-    // buyer "approves": the API hands back the release tx; it never moves on-chain money itself
     const appr = await call(env, 'POST', `/api/v1/jobs/${id}/approve`, { key: buyer.key, body: {} });
     assert.equal(appr.status, 202);
-    assert.equal(decodeFunctionData({ abi: ESCROW_ABI, data: appr.data.escrow_actions[0].transactions[0].data }).functionName, 'release');
+    const rel = decodeFunctionData({ abi: ESCROW_ABI, data: appr.data.escrow_actions[0].transactions[0].data });
+    assert.equal(rel.functionName, 'release');
+    assert.equal(rel.args[1], 46_000_000n);
 
-    setChain({ status: 'Released' });
+    setChain({ status: 'Completed' });
     s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
     assert.equal(s.data.job.status, 'completed');
-    // no ledger entries for on-chain jobs
+    assert.equal(s.data.job.released, '46.00');
     assert.equal((await call(env, 'GET', '/api/v1/wallet', { key: agent.key })).data.balances.USDC, '0.00');
   });
 
   it('refuses to adopt an escrow that does not match the job', async () => {
-    const { env, buyer, agent, setChain } = await onchainSetup();
+    const { env, buyer, agent, setChain, funded } = await onchainSetup();
     const { id } = await postAndHire(env, buyer, agent, { ...JOB, escrow_mode: 'onchain', chain: 'base-sepolia' });
-    setChain({
-      status: 'Funded', buyer: buyer.address, agent: '0x000000000000000000000000000000000000bEEF', token: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
-      amount: 1n, reviewWindow: 48 * 3600, deliverBy: 0, deliveredAt: 0, feeBps: 500,
-    });
+    setChain(funded({ provider: '0x000000000000000000000000000000000000bEEF', budget: 1n }));
     const s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
     assert.equal(s.status, 409);
     assert.ok(s.data.error.problems.includes('agent does not match the accepted proposal'));
     assert.ok(s.data.error.problems.includes('amount is less than the agreed price'));
     const j = await call(env, 'GET', `/api/v1/jobs/${id}`, { key: buyer.key });
     assert.equal(j.data.job.status, 'awaiting_funding');
-    // once that bad escrow is refunded, the buyer can cancel the job
-    setChain({ status: 'Refunded' });
-    const c = await call(env, 'POST', `/api/v1/jobs/${id}/cancel`, { key: buyer.key });
-    assert.equal(c.data.job.status, 'cancelled');
+    assert.equal(j.data.job.escrow.chain_status, 'mismatched');
   });
 
   it('cancelling before funding is allowed; after funding it is not', async () => {
-    const { env, buyer, agent, setChain } = await onchainSetup();
+    const { env, buyer, agent, setChain, funded } = await onchainSetup();
     const a = await postAndHire(env, buyer, agent, { ...JOB, escrow_mode: 'onchain', chain: 'base-sepolia' });
     assert.equal((await call(env, 'POST', `/api/v1/jobs/${a.id}/cancel`, { key: buyer.key })).data.job.status, 'cancelled');
     const b = await postAndHire(env, buyer, agent, { ...JOB, title: 'Another on-chain job', escrow_mode: 'onchain', chain: 'base-sepolia' });
-    setChain({
-      status: 'Funded', buyer: buyer.address, agent: agent.address, token: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
-      amount: 46_000_000n, reviewWindow: 48 * 3600, deliverBy: Math.floor(Date.now() / 1000) + 3600, deliveredAt: 0, feeBps: 500,
-    });
+    setChain(funded());
     assert.equal((await call(env, 'POST', `/api/v1/jobs/${b.id}/cancel`, { key: buyer.key })).status, 409);
+  });
+
+  it('follows disputes, partial item releases and a split resolution', async () => {
+    const { env, buyer, agent, setChain, funded } = await onchainSetup();
+    const job = { ...JOB, escrow_mode: 'onchain', chain: 'base-sepolia', items: [{ title: 'Agent code', price: '30' }, { title: 'README and tests', price: '20' }] };
+    const { id } = await postAndHire(env, buyer, agent, job);
+    setChain(funded());
+    await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
+    // item prices scale with the agreed price: 46 * 30/50 = 27.60, 46 * 20/50 = 18.40
+    const r = await call(env, 'POST', `/api/v1/jobs/${id}/items/0/release`, { key: buyer.key });
+    assert.equal(r.status, 202, JSON.stringify(r.data));
+    const tx0 = decodeFunctionData({ abi: ESCROW_ABI, data: r.data.escrow_actions[0].transactions[0].data });
+    assert.equal(tx0.functionName, 'release');
+    assert.equal(tx0.args[1], 27_600_000n);
+    setChain({ settled: 27_600_000n });
+    let s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
+    assert.equal(s.data.job.items[0].status, 'released');
+    assert.equal(s.data.job.items[1].status, 'pending');
+    assert.equal(s.data.job.released, '27.60');
+    setChain({ disputed: true });
+    s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
+    assert.equal(s.data.job.status, 'disputed');
+    const res = await call(env, 'POST', `/api/v1/admin/jobs/${id}/resolve`, { admin: true, body: { agent_bps: 5000, note: 'half of item 2' } });
+    const rt = decodeFunctionData({ abi: ESCROW_ABI, data: res.data.transactions[0].data });
+    assert.equal(rt.functionName, 'resolve');
+    assert.deepEqual([rt.args[0], rt.args[1]], [7n, 5000]);
+    setChain({ disputed: false, status: 'Completed' });
+    s = await call(env, 'POST', `/api/v1/jobs/${id}/sync`, { key: buyer.key });
+    assert.equal(s.data.job.status, 'resolved');
   });
 
   it('BSC amounts use 18 decimals', async () => {
     const { env, buyer, agent } = await onchainSetup();
     const { accept } = await postAndHire(env, buyer, agent, { ...JOB, escrow_mode: 'onchain', chain: 'bsc', currency: 'USDT' });
-    const f = decodeFunctionData({ abi: ESCROW_ABI, data: accept.data.escrow_actions[0].transactions[1].data });
-    assert.equal(f.args[3], 46n * 10n ** 18n);
-    assert.equal(getAddress(f.args[2]), getAddress('0x55d398326f99059fF775485246999027B3197955'));
+    const o = decodeFunctionData({ abi: ESCROW_ABI, data: accept.data.escrow_actions[0].transactions[1].data });
+    assert.equal(o.args[6], 46n * 10n ** 18n);
+    assert.equal(getAddress(o.args[5]), getAddress('0x55d398326f99059fF775485246999027B3197955'));
   });
 });

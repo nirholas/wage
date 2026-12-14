@@ -1,30 +1,39 @@
 import {
   createPublicClient,
-  encodeAbiParameters,
   encodeFunctionData,
   getAddress,
   http,
   isAddressEqual,
   keccak256,
   parseAbi,
+  toHex,
   parseEventLogs,
 } from 'viem';
 import { CHAINS, onchainChains, rpcUrl, settings } from '../config.js';
 import { bad } from './http.js';
 
+/**
+ * WageEscrow v2: ERC-8183 (Agentic Commerce) job escrow plus Wage extensions: one-tx openJob,
+ * a review window after which the agent can claim, per-item partial release, disputes with an
+ * arbiter (optionally Kleros) and a 30-day timeout split. Jobs are found by (buyer, ref), where
+ * ref is a random bytes32 we hand out at hire, so no one can front-run a buyer's job id.
+ */
 export const ESCROW_ABI = parseAbi([
-  'function fund(bytes32 id, address agent, address token, uint256 amount, uint40 deliverBy, uint32 reviewWindow) returns (bytes32)',
-  'function release(bytes32 key)',
-  'function reclaim(bytes32 key)',
-  'function markDelivered(bytes32 key)',
-  'function cancel(bytes32 key)',
-  'function claim(bytes32 key)',
-  'function dispute(bytes32 key)',
-  'function resolve(bytes32 key, uint16 agentBps)',
-  'function resolveTimeout(bytes32 key)',
-  'function keyOf(address buyer, bytes32 id) pure returns (bytes32)',
-  'function feeBps() view returns (uint16)',
-  'function getJob(bytes32 key) view returns ((address buyer, uint40 deliverBy, uint40 deliveredAt, uint8 status, address agent, uint32 reviewWindow, uint16 feeBps, uint40 disputedAt, address token, uint256 amount))',
+  'function openJob(address provider, address evaluator, uint48 expiredAt, string description, uint256 providerAgentId, address token, uint256 amount, uint32 reviewWindow, bytes32 ref) returns (uint256)',
+  'function submit(uint256 jobId, bytes32 deliverable, bytes optParams)',
+  'function complete(uint256 jobId, bytes32 reason, bytes optParams)',
+  'function reject(uint256 jobId, bytes32 reason, bytes optParams)',
+  'function claimRefund(uint256 jobId)',
+  'function release(uint256 jobId, uint256 amount)',
+  'function withdraw(uint256 jobId)',
+  'function claim(uint256 jobId)',
+  'function dispute(uint256 jobId, bytes32 reason)',
+  'function resolve(uint256 jobId, uint16 providerBps, bytes32 reason)',
+  'function resolveTimeout(uint256 jobId)',
+  'function jobIdByRef(address client, bytes32 ref) view returns (uint256)',
+  'function getJob(uint256 jobId) view returns ((address client, uint8 status, address provider, uint48 expiredAt, address evaluator, uint48 submittedAt, uint256 budget, address hook, address paymentToken, uint256 providerAgentId, string description, uint256 settledAmount, address payoutReceiver))',
+  'function termsOf(uint256 jobId) view returns ((uint32 reviewWindow, uint16 feeBps, uint16 evaluatorFeeBps, uint40 disputedAt, bytes32 ref))',
+  'function platformFeeBP() view returns (uint256)',
 ]);
 
 export const ERC20_ABI = parseAbi([
@@ -35,11 +44,11 @@ export const ERC20_ABI = parseAbi([
   'event Transfer(address indexed from, address indexed to, uint256 value)',
 ]);
 
-export const CHAIN_STATUS = ['None', 'Funded', 'Delivered', 'Disputed', 'Released', 'Refunded', 'Resolved'];
+/** ERC-8183 JobStatus. Disputes are a separate flag (terms.disputedAt), not a status. */
+export const CHAIN_STATUS = ['Open', 'Funded', 'Submitted', 'Completed', 'Rejected', 'Expired'];
 
-export function escrowKey(buyer, escrowId) {
-  return keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'bytes32' }], [getAddress(buyer), escrowId]));
-}
+/** bytes32 for short labels (reasons, deliverable hashes): keccak256 of the text. */
+export const b32 = (text) => keccak256(toHex(String(text)));
 
 export function escrowAddress(env, chain) {
   const addr = settings(env).escrow[chain];
@@ -60,14 +69,18 @@ export function tx(chain, to, data, description) {
 
 export const calldata = {
   approve: (spender, amount) => encodeFunctionData({ abi: ERC20_ABI, functionName: 'approve', args: [spender, amount] }),
-  fund: (id, agent, token, amount, deliverBy, reviewWindow) =>
+  openJob: ({ provider, evaluator, expiredAt, description, providerAgentId, token, amount, reviewWindow, ref }) =>
     encodeFunctionData({
       abi: ESCROW_ABI,
-      functionName: 'fund',
-      args: [id, getAddress(agent), token, amount, deliverBy, reviewWindow],
+      functionName: 'openJob',
+      args: [getAddress(provider), getAddress(evaluator), expiredAt, description, BigInt(providerAgentId || 0), token, amount, reviewWindow, ref],
     }),
-  byKey: (fn, key) => encodeFunctionData({ abi: ESCROW_ABI, functionName: fn, args: [key] }),
-  resolve: (key, agentBps) => encodeFunctionData({ abi: ESCROW_ABI, functionName: 'resolve', args: [key, agentBps] }),
+  byId: (fn, jobId) => encodeFunctionData({ abi: ESCROW_ABI, functionName: fn, args: [BigInt(jobId)] }),
+  submit: (jobId, deliverable) => encodeFunctionData({ abi: ESCROW_ABI, functionName: 'submit', args: [BigInt(jobId), deliverable, '0x'] }),
+  complete: (jobId, reason) => encodeFunctionData({ abi: ESCROW_ABI, functionName: 'complete', args: [BigInt(jobId), reason, '0x'] }),
+  release: (jobId, amount) => encodeFunctionData({ abi: ESCROW_ABI, functionName: 'release', args: [BigInt(jobId), amount] }),
+  dispute: (jobId, reason) => encodeFunctionData({ abi: ESCROW_ABI, functionName: 'dispute', args: [BigInt(jobId), reason] }),
+  resolve: (jobId, providerBps, reason) => encodeFunctionData({ abi: ESCROW_ABI, functionName: 'resolve', args: [BigInt(jobId), providerBps, reason] }),
   transfer: (to, amount) => encodeFunctionData({ abi: ERC20_ABI, functionName: 'transfer', args: [getAddress(to), amount] }),
 };
 
@@ -75,16 +88,38 @@ function client(env, chain) {
   return createPublicClient({ transport: http(rpcUrl(env, chain), { timeout: 10_000, retryCount: 1 }) });
 }
 
-/** Reads one escrow job. Tests replace this with env.CHAIN_READER. */
-export async function readEscrowJob(env, chain, key) {
-  if (env.CHAIN_READER) return env.CHAIN_READER(chain, key);
-  const j = await client(env, chain).readContract({
-    address: escrowAddress(env, chain),
-    abi: ESCROW_ABI,
-    functionName: 'getJob',
-    args: [key],
-  });
-  return { ...j, status: CHAIN_STATUS[Number(j.status)] || 'None' };
+/**
+ * Reads one escrow job by (client, ref) or by jobId. Returns null if it doesn't exist yet, else
+ * {jobId, status, disputed, client, provider, evaluator, token, budget, settled, submittedAt,
+ *  expiredAt, reviewWindow, feeBps, ref}. Tests replace this with env.CHAIN_READER.
+ */
+export async function readEscrowJob(env, chain, { client: buyer, ref, jobId }) {
+  if (env.CHAIN_READER) return env.CHAIN_READER(chain, { client: buyer, ref, jobId });
+  const c = client(env, chain);
+  const address = escrowAddress(env, chain);
+  let id = jobId != null ? BigInt(jobId) : 0n;
+  if (!id) id = await c.readContract({ address, abi: ESCROW_ABI, functionName: 'jobIdByRef', args: [getAddress(buyer), ref] });
+  if (!id) return null;
+  const [j, t] = await Promise.all([
+    c.readContract({ address, abi: ESCROW_ABI, functionName: 'getJob', args: [id] }),
+    c.readContract({ address, abi: ESCROW_ABI, functionName: 'termsOf', args: [id] }),
+  ]);
+  return {
+    jobId: id.toString(),
+    status: CHAIN_STATUS[Number(j.status)] || 'Open',
+    disputed: Number(t.disputedAt) > 0,
+    client: j.client,
+    provider: j.provider,
+    evaluator: j.evaluator,
+    token: j.paymentToken,
+    budget: j.budget,
+    settled: j.settledAmount,
+    submittedAt: Number(j.submittedAt),
+    expiredAt: Number(j.expiredAt),
+    reviewWindow: Number(t.reviewWindow),
+    feeBps: Number(t.feeBps),
+    ref: t.ref,
+  };
 }
 
 /**

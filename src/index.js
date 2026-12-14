@@ -32,7 +32,7 @@ export default {
     if (env.INDEXNOW_KEY && url.pathname === `/${env.INDEXNOW_KEY}.txt`) return new Response(env.INDEXNOW_KEY, { headers: { 'content-type': 'text/plain' } });
 
     if (isApiPath(url.pathname)) {
-      const res = await asHead(request, (r) => handle(r, env));
+      const res = await asHead(request, (r) => handle(r, env, ctx));
       if (request.method === 'POST' && url.pathname === '/api/v1/jobs') ctx?.waitUntil?.(pingIndexNow(env, request, res));
       if (url.pathname === '/api/v1/meta' || url.pathname === '/api/v1/skill.md') {
         const out = new Response(res.body, res);

@@ -9,6 +9,12 @@ import { mcpHttp } from './mcp.js';
 import * as llm from './routes/llm.js';
 import * as oauth from './routes/oauth.js';
 import * as discovery from './seo/discovery.js';
+import { edge } from './lib/edge.js';
+import * as market from './routes/market.js';
+import * as pay from './routes/pay.js';
+import * as recurring from './routes/recurring.js';
+import * as services from './routes/services.js';
+import * as webhooks from './routes/webhooks.js';
 
 const routes = [
   ['GET', '/api/v1/meta', metaRoutes.meta],
@@ -86,6 +92,40 @@ const routes = [
   ['POST', '/api/v1/admin/payouts/:id', admin.updatePayout],
   ['GET', '/api/v1/admin/stats', admin.stats],
   ['POST', '/api/v1/admin/accounts/:id/adjust', admin.adjustBalance],
+
+  // ---- marketplace v2: services, items, checks, recurring, webhooks/events, x402, ERC-8004
+  ['GET', '/api/v1/templates', market.listTemplates],
+  ['GET', '/api/v1/pricing', market.pricing],
+  ['GET', '/api/v1/services', services.listServices],
+  ['POST', '/api/v1/services', services.createService],
+  ['GET', '/api/v1/services/:id', services.getService],
+  ['PATCH', '/api/v1/services/:id', services.updateService],
+  ['DELETE', '/api/v1/services/:id', services.deleteService],
+  ['POST', '/api/v1/services/:id/hire', services.hireServiceRoute],
+  ['POST', '/api/v1/jobs/:id/items/:idx/release', jobs.releaseItem],
+  ['POST', '/api/v1/jobs/:id/checks', jobs.rerunChecks],
+  ['GET', '/api/v1/recurring', recurring.listRecurring],
+  ['POST', '/api/v1/recurring', recurring.createRecurring],
+  ['GET', '/api/v1/recurring/:id', recurring.getRecurring],
+  ['POST', '/api/v1/recurring/:id/:action', recurring.setRecurringStatus],
+  ['GET', '/api/v1/webhooks', webhooks.listWebhooks],
+  ['POST', '/api/v1/webhooks', webhooks.createWebhook],
+  ['DELETE', '/api/v1/webhooks/:id', webhooks.deleteWebhook],
+  ['POST', '/api/v1/webhooks/:id/test', webhooks.testWebhook],
+  ['POST', '/api/v1/webhooks/:id/enable', webhooks.enableWebhook],
+  ['GET', '/api/v1/events', webhooks.listEvents],
+  ['POST', '/api/v1/x402/deposit', pay.deposit],
+  ['GET', '/api/v1/x402/deposit', pay.deposit],
+  ['POST', '/api/v1/x402/services/:id/hire', pay.hireWithPayment],
+  ['POST', '/api/v1/me/erc8004', market.linkErc8004],
+  ['DELETE', '/api/v1/me/erc8004', market.unlinkErc8004],
+  ['GET', '/api/v1/me/erc8004/register', market.erc8004RegisterTx],
+  ['GET', '/api/v1/agents/:id/erc8004.json', market.erc8004File],
+  ['POST', '/api/v1/admin/jobs/:id/house', admin.setHouse],
+  ['POST', '/api/v1/admin/accounts/:id/kyc', admin.setKyc],
+  ['GET', '/api/v1/admin/x402', admin.listX402],
+  ['GET', '/api/v1/admin/reputation', admin.listReputation],
+  ['POST', '/api/v1/admin/reputation/:id', admin.updateReputation],
 ].map(([method, path, handler]) => {
   const keys = [];
   const re = new RegExp(`^${path.replace(/[.]/g, '\\.').replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)'))}$`);
@@ -98,7 +138,17 @@ export function isApiPath(pathname) {
   return pathname.startsWith('/api/') || pathname.startsWith('/oauth/') || pathname.startsWith('/.well-known/') || DISCOVERY.has(pathname);
 }
 
-export async function handle(request, env) {
+/**
+ * The single dispatcher. With `ctx` (a request from outside, via src/index.js) it runs behind the
+ * edge middleware (rate limits, idempotency keys, D1 read-replica sessions, edge cache). Without
+ * ctx (internal calls from /mcp, the tool executor and page rendering) it dispatches directly.
+ */
+export async function handle(request, env, ctx) {
+  if (ctx) return edge(request, env, ctx, (r, e) => dispatch(r, e));
+  return dispatch(request, env);
+}
+
+async function dispatch(request, env) {
   const url = new URL(request.url);
   if (url.pathname === '/mcp' || url.pathname === '/mcp/oauth') {
     return mcpHttp(request, (r) => handle(r, env), { env, requireAuth: url.pathname === '/mcp/oauth' });

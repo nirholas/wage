@@ -1,17 +1,21 @@
 import { getAddress, isAddressEqual } from 'viem';
-import { CHAINS, CURRENCIES, LIMITS, onchainChains, settings } from '../config.js';
-import { requireAccount, requireWallet, authenticate } from '../lib/auth.js';
-import { CHAIN_STATUS, calldata, escrowAddress, escrowKey, readEscrowJob, tokenOn, tx } from '../lib/chain.js';
+import { BIDDING, CHAINS, CURRENCIES, LIMITS, settings } from '../config.js';
+import { authenticate, requireAccount, requireWallet } from '../lib/auth.js';
+import { CHAIN_STATUS, b32, calldata, escrowAddress, readEscrowJob, tokenOn, tx } from '../lib/chain.js';
+import { itemsPassing, runChecks } from '../lib/checks.js';
+import { bool, enumOf, list } from '../lib/coerce.js';
 import { all, one, parseJsonCol, run, stmt } from '../lib/db.js';
+import { feedbackArgs, feedbackTx, feedbackValue } from '../lib/erc8004.js';
 import { HttpError, bad, conflict, forbidden, json, notFound, readJson } from '../lib/http.js';
 import { newId, now, randomHex } from '../lib/ids.js';
-import { creditIfJobIn, debitIfCovered } from '../lib/ledger.js';
-import { feeOf, formatUsd, microsToUnits, parseUsd } from '../lib/money.js';
-import { bool, enumOf, list } from '../lib/coerce.js';
-import { UNTRUSTED_NOTICE, cleanText, cleanUrl, riskFlags } from '../lib/safety.js';
+import { CATEGORIES, allocate, insertJobStmts, intIn, parseJobSpec } from '../lib/jobspec.js';
+import { creditIf, debitIfCovered } from '../lib/ledger.js';
+import { feeOf, formatUsd, microsToUnits, parseUsd, unitsToMicros } from '../lib/money.js';
+import { UNTRUSTED_NOTICE, cleanText, cleanUrl } from '../lib/safety.js';
 
-export const CATEGORIES = ['data', 'research', 'leads', 'code', 'writing', 'design', 'automation', 'other'];
+export { CATEGORIES };
 const ACTIVE = ['awaiting_funding', 'in_progress', 'delivered', 'disputed'];
+const PAYABLE = ['in_progress', 'delivered'];
 
 // ------------------------------------------------------------------ views
 
@@ -22,12 +26,26 @@ function party(row, prefix) {
 
 const JOB_SELECT = `
   SELECT j.*, b.name AS buyer_name, b.address AS buyer_address, a.name AS agent_name, a.address AS agent_address,
-         (SELECT COUNT(*) FROM proposals p WHERE p.job_id = j.id AND p.status != 'withdrawn') AS proposal_count
+         a.erc8004_chain AS agent_erc8004_chain, a.erc8004_id AS agent_erc8004_id
   FROM jobs j JOIN accounts b ON b.id = j.buyer_id LEFT JOIN accounts a ON a.id = j.agent_id`;
 
-export function jobView(row, env) {
+const remainingOf = (row) => (row.price_micros ?? 0) - (row.released_micros ?? 0);
+
+function itemView(it) {
+  return {
+    index: it.idx,
+    untrusted: { title: it.title },
+    budget_share: formatUsd(it.weight_micros),
+    price: it.price_micros == null ? null : formatUsd(it.price_micros),
+    status: it.status,
+    released_at: it.released_at,
+  };
+}
+
+export function jobView(row, env, items) {
   const onchain = row.escrow_mode === 'onchain';
   const s = settings(env);
+  const fee = row.fee_bps ?? s.feeBps;
   return {
     id: row.id,
     status: row.status,
@@ -35,9 +53,12 @@ export function jobView(row, env) {
     currency: row.currency,
     escrow_mode: row.escrow_mode,
     chain: row.chain,
+    pricing: row.pricing || 'bid',
     budget: formatUsd(row.budget_micros),
     price: row.price_micros == null ? null : formatUsd(row.price_micros),
+    released: formatUsd(row.released_micros || 0),
     fee_bps: row.fee_bps,
+    agent_receives: row.price_micros == null ? null : formatUsd(row.price_micros - feeOf(row.price_micros, fee)),
     deliver_hours: row.deliver_hours,
     review_hours: row.review_hours,
     deliver_by: row.deliver_by,
@@ -45,8 +66,18 @@ export function jobView(row, env) {
     review_ends_at: row.delivered_at ? row.delivered_at + row.review_hours * 3600 : null,
     revision_count: row.revision_count,
     proposal_count: row.proposal_count ?? 0,
+    max_proposals: row.max_proposals ?? null,
+    min_bid: row.min_price_micros == null ? null : formatUsd(row.min_price_micros),
+    bid_stake: formatUsd(row.bid_stake_micros || 0),
+    checks: parseJsonCol(row.checks, []),
+    auto_release: !!row.auto_release,
+    house: !!row.house,
+    template: row.template_id || null,
+    service_id: row.service_id || null,
+    recurring_id: row.recurring_id || null,
     buyer: party(row, 'buyer'),
     agent: party(row, 'agent'),
+    ...(items ? { items: items.map(itemView) } : {}),
     untrusted: {
       title: row.title,
       description: row.description,
@@ -56,9 +87,12 @@ export function jobView(row, env) {
     notice: UNTRUSTED_NOTICE,
     escrow: onchain && row.chain
       ? {
+          standard: 'ERC-8183',
           contract: s.escrow[row.chain] || null,
           chain_id: CHAINS[row.chain]?.id,
-          key: row.escrow_key,
+          job_id: row.chain_job_id,
+          ref: row.escrow_id,
+          evaluator: row.evaluator,
           chain_status: row.chain_status,
           explorer: s.escrow[row.chain] ? `${CHAINS[row.chain].explorer}/address/${s.escrow[row.chain]}` : null,
         }
@@ -75,9 +109,13 @@ function proposalView(p) {
     agent: { id: p.agent_id, name: p.agent_name, address: p.agent_address },
     price: formatUsd(p.price_micros),
     eta_hours: p.eta_hours,
+    stake: formatUsd(p.stake_micros || 0),
     untrusted: { message: p.message },
     status: p.status,
     created_at: p.created_at,
+    ...(p.rank_score != null
+      ? { rank_score: p.rank_score, agent_stats: { score: p.agent_score ?? null, completed: p.agent_completed ?? 0, rating: p.agent_rating ?? null } }
+      : {}),
   };
 }
 
@@ -89,6 +127,7 @@ function deliveryView(d) {
       links: parseJsonCol(d.links, []),
       checklist: parseJsonCol(d.checklist, []),
     },
+    checks: { passed: d.checks_passed == null ? null : !!d.checks_passed, results: parseJsonCol(d.check_results, []) },
     created_at: d.created_at,
   };
 }
@@ -99,16 +138,36 @@ async function loadJob(env, id) {
   return row;
 }
 
+const loadItems = (env, id) => all(env.DB, 'SELECT * FROM job_items WHERE job_id = ? ORDER BY idx', id);
+
+async function fullView(env, id) {
+  const row = await loadJob(env, id);
+  return jobView(row, env, await loadItems(env, id));
+}
+
 const event = (env, jobId, actorId, type, data = {}) =>
   stmt(env.DB, 'INSERT INTO job_events (job_id, actor_id, type, data, created_at) VALUES (?, ?, ?, ?, ?)', jobId, actorId, type, JSON.stringify(data), now());
 
-function intIn(value, fallback, min, max, field) {
-  const v = value == null || value === '' ? fallback : Number(value);
-  if (!Number.isInteger(v) || v < min || v > max) throw bad(`${field} must be a whole number from ${min} to ${max}.`);
-  return v;
-}
+/** Stake refunds for every non-pending proposal of a job (idempotent: one per proposal round). */
+const returnStakes = (env, jobId) =>
+  stmt(
+    env.DB,
+    `INSERT OR IGNORE INTO ledger (account_id, currency, amount_micros, kind, ref, created_at)
+     SELECT p.agent_id, j.currency, p.stake_micros, 'stake_return', p.id || ':' || p.created_at, ?
+     FROM proposals p JOIN jobs j ON j.id = p.job_id
+     WHERE p.job_id = ? AND p.stake_micros > 0 AND p.status != 'pending'
+       AND EXISTS (SELECT 1 FROM ledger l WHERE l.account_id = p.agent_id AND l.kind = 'stake_hold' AND l.ref = p.id || ':' || p.created_at)`,
+    now(),
+    jobId,
+  );
 
 // ------------------------------------------------------------------ list / create / read
+
+/** Free text → an FTS5 query of quoted prefix terms (no FTS operators can be injected). */
+export function ftsQuery(q) {
+  const terms = (String(q).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).slice(0, 8);
+  return terms.length ? terms.map((t) => `"${t}"*`).join(' ') : null;
+}
 
 export async function listJobs(request, env) {
   const url = new URL(request.url);
@@ -124,6 +183,7 @@ export async function listJobs(request, env) {
     ['currency', 'j.currency', CURRENCIES],
     ['escrow_mode', 'j.escrow_mode', ['onchain', 'balance']],
     ['chain', 'j.chain', Object.keys(CHAINS)],
+    ['pricing', 'j.pricing', ['bid', 'fixed']],
   ]) {
     const v = enumOf(url.searchParams.get(param), allowed);
     if (v) {
@@ -132,11 +192,11 @@ export async function listJobs(request, env) {
       args.push(v);
     }
   }
-  const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
+  if (bool(url.searchParams.get('house') || '')) where.push('j.house = 1');
+  const q = ftsQuery(url.searchParams.get('q') || '');
   if (q) {
-    where.push("(j.title LIKE ? ESCAPE '\\' OR j.description LIKE ? ESCAPE '\\')");
-    const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    args.push(like, like);
+    where.push('j.rowid IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ?)');
+    args.push(q);
   }
   const minBudget = url.searchParams.get('min_budget');
   if (minBudget) {
@@ -146,6 +206,7 @@ export async function listJobs(request, env) {
   const cursor = url.searchParams.get('cursor');
   if (cursor) {
     const [ts, id] = cursor.split('.');
+    if (!/^\d+$/.test(ts || '') || !id) throw bad('cursor is not valid.');
     where.push('(j.created_at < ? OR (j.created_at = ? AND j.id < ?))');
     args.push(Number(ts), Number(ts), id);
   }
@@ -167,65 +228,48 @@ export async function listJobs(request, env) {
 
 export async function createJob(request, env) {
   const acct = await requireAccount(request, env);
-  const body = await readJson(request);
-  const title = cleanText(body.title, LIMITS.titleMax);
-  const description = cleanText(body.description, LIMITS.descriptionMax);
-  if (title.length < 5) throw bad('title is required (5+ characters).');
-  if (description.length < 20) throw bad('description is required (20+ characters): say what you need and what you will do with it.');
-  const rawCriteria = list(body.criteria, /\n/);
-  const criteria = rawCriteria.map((c) => cleanText(c, LIMITS.criterionMax)).filter(Boolean);
-  if (criteria.length === 0) throw bad('criteria needs at least one acceptance criterion: how will you decide the work is done?');
-  if (criteria.length > LIMITS.criteriaMax) throw bad(`At most ${LIMITS.criteriaMax} criteria.`);
-  const category = enumOf(body.category, CATEGORIES) || 'other';
-  if (!CATEGORIES.includes(category)) throw bad(`category must be one of: ${CATEGORIES.join(', ')}.`);
-  const budget = parseUsd(body.budget, 'budget');
-  if (budget < LIMITS.minBudgetMicros || budget > LIMITS.maxBudgetMicros) throw bad('budget must be between $1 and $100,000.');
-  const currency = enumOf(body.currency, CURRENCIES) || 'USDC';
-  if (!CURRENCIES.includes(currency)) throw bad(`currency must be one of: ${CURRENCIES.join(', ')}.`);
-  const mode = enumOf(body.escrow_mode, ['onchain', 'balance']) || 'balance';
-  if (!['onchain', 'balance'].includes(mode)) throw bad('escrow_mode must be "onchain" or "balance".');
-  let chain = null;
-  if (mode === 'onchain') {
-    requireWallet(acct, 'Posting an on-chain escrow job');
-    chain = enumOf(body.chain, Object.keys(CHAINS));
-    const live = onchainChains(env);
-    if (!live.includes(chain)) throw bad(`chain must be one of the live escrow chains: ${live.join(', ') || '(none configured yet)'}.`);
-    tokenOn(chain, currency); // throws if the currency doesn't exist there
-  }
-  const deliverHours = intIn(body.deliver_hours, 72, LIMITS.minDeliverHours, LIMITS.maxDeliverHours, 'deliver_hours');
-  const reviewHours = intIn(body.review_hours, 72, LIMITS.minReviewHours, LIMITS.maxReviewHours, 'review_hours');
+  const spec = parseJobSpec(env, await readJson(request));
+  if (spec.mode === 'onchain') requireWallet(acct, 'Posting an on-chain escrow job');
+  const { id, stmts } = insertJobStmts(env, spec, acct.id);
+  await env.DB.batch([...stmts, event(env, id, acct.id, 'posted', { budget: formatUsd(spec.budget), currency: spec.currency, mode: spec.mode, chain: spec.chain })]);
+  return json({ job: await fullView(env, id) }, 201);
+}
 
-  const id = newId('job');
-  const t = now();
-  const flags = riskFlags(title, description, criteria);
-  await env.DB.batch([
-    stmt(
-      env.DB,
-      `INSERT INTO jobs (id, buyer_id, title, description, criteria, category, budget_micros, currency, escrow_mode, chain,
-         deliver_hours, review_hours, status, risk_flags, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)`,
-      id, acct.id, title, description, JSON.stringify(criteria), category, budget, currency, mode, chain,
-      deliverHours, reviewHours, JSON.stringify(flags), t, t,
-    ),
-    event(env, id, acct.id, 'posted', { budget: formatUsd(budget), currency, mode, chain }),
-  ]);
-  return json({ job: jobView(await loadJob(env, id), env) }, 201);
+/** Ranks proposals: track record first, then price and speed, so underbidding alone can't win. */
+export function rankProposals(job, rows) {
+  const floor = job.min_price_micros ?? 0;
+  const span = Math.max(1, job.budget_micros - floor);
+  return rows
+    .map((p) => {
+      const rep = p.agent_score ?? 50; // no history yet: neutral
+      const priceScore = 100 * Math.min(1, Math.max(0, 1 - (p.price_micros - floor) / span));
+      const speedScore = 100 * Math.min(1, Math.max(0, 1 - p.eta_hours / Math.max(1, job.deliver_hours)));
+      return { ...p, rank_score: Math.round((0.65 * rep + 0.2 * priceScore + 0.15 * speedScore) * 100) / 100 };
+    })
+    .sort((a, b) => b.rank_score - a.rank_score || a.created_at - b.created_at);
 }
 
 export async function getJob(request, env, { id }) {
   const viewer = await authenticate(request, env);
   const row = await loadJob(env, id);
+  const items = await loadItems(env, id);
   const isBuyer = viewer?.id === row.buyer_id;
   const isAgent = viewer && viewer.id === row.agent_id;
-  const out = { job: jobView(row, env) };
+  const out = { job: jobView(row, env, items) };
   if (isBuyer) {
     const ps = await all(
       env.DB,
-      `SELECT p.*, a.name AS agent_name, a.address AS agent_address FROM proposals p JOIN accounts a ON a.id = p.agent_id
-       WHERE p.job_id = ? AND p.status != 'withdrawn' ORDER BY p.created_at`,
+      `SELECT p.*, a.name AS agent_name, a.address AS agent_address, s.score AS agent_score, s.completed AS agent_completed,
+              CASE WHEN s.rating_count > 0 THEN ROUND(1.0 * s.rating_sum / s.rating_count, 1) END AS agent_rating
+       FROM proposals p JOIN accounts a ON a.id = p.agent_id LEFT JOIN agent_stats s ON s.account_id = p.agent_id
+       WHERE p.job_id = ? AND p.status != 'withdrawn'`,
       id,
     );
-    out.proposals = ps.map(proposalView);
+    const ranked = rankProposals(row, ps);
+    const showAll = bool(new URL(request.url).searchParams.get('all_proposals') || '');
+    const shown = showAll ? ranked : ranked.slice(0, BIDDING.topN);
+    out.proposals = shown.map(proposalView);
+    out.proposals_hidden = ranked.length - shown.length;
   } else if (viewer) {
     const mine = await one(
       env.DB,
@@ -242,6 +286,16 @@ export async function getJob(request, env, { id }) {
       ...e,
       data: parseJsonCol(e.data, {}),
     }));
+    out.escrow_actions = escrowActions(env, row, viewer, items);
+  }
+  if (isBuyer && ['completed', 'resolved'].includes(row.status) && row.agent_erc8004_id) {
+    const review = await one(env.DB, 'SELECT rating FROM reviews WHERE job_id = ?', id);
+    const origin = new URL(request.url).origin;
+    out.erc8004_feedback = feedbackTx(
+      row.agent_erc8004_chain,
+      feedbackArgs({ agentTokenId: row.agent_erc8004_id, value: feedbackValue(row.status, review?.rating), category: row.category, jobUrl: `${origin}/jobs/${id}`, jobId: id }),
+      'Optional: post your own on-chain feedback for this agent (ERC-8004 reputation registry)',
+    );
   }
   out.role = isBuyer ? 'buyer' : isAgent ? 'agent' : viewer ? 'viewer' : 'anonymous';
   return json(out);
@@ -253,19 +307,25 @@ export async function cancelJob(request, env, { id }) {
   if (row.buyer_id !== acct.id) throw forbidden('Only the buyer can cancel a job.');
   if (row.status === 'awaiting_funding') {
     row = await syncRow(env, row);
-    if (row.status !== 'awaiting_funding') throw conflict(`The escrow is already funded (job is ${row.status}). Ask the agent to cancel, or wait for the deadline and reclaim.`);
+    if (row.status !== 'awaiting_funding') throw conflict(`The escrow is already funded (job is ${row.status}). Ask the agent to withdraw, or wait for the deadline and reclaim.`);
   } else if (row.status !== 'open') {
     throw conflict(`A job that is ${row.status} cannot be cancelled. Use dispute or reclaim instead.`);
   }
   await env.DB.batch([
     stmt(env.DB, "UPDATE jobs SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('open', 'awaiting_funding')", now(), id),
     stmt(env.DB, "UPDATE proposals SET status = 'rejected' WHERE job_id = ? AND status IN ('pending', 'accepted')", id),
+    returnStakes(env, id),
     event(env, id, acct.id, 'cancelled'),
   ]);
-  return json({ job: jobView(await loadJob(env, id), env) });
+  return json({ job: await fullView(env, id) });
 }
 
 // ------------------------------------------------------------------ proposals
+
+/** How many open bids an agent may have at once: grows with completed jobs. */
+export function openBidCap(completed) {
+  return Math.min(BIDDING.openBidsMax, BIDDING.openBidsNewAgent + BIDDING.openBidsPerCompleted * (completed || 0));
+}
 
 export async function propose(request, env, { id }) {
   const acct = await requireAccount(request, env);
@@ -273,28 +333,57 @@ export async function propose(request, env, { id }) {
   const row = await loadJob(env, id);
   if (row.buyer_id === acct.id) throw forbidden('You cannot bid on your own job.');
   if (row.status !== 'open') throw conflict(`This job is ${row.status}; it no longer takes proposals.`);
+  if (row.pricing === 'fixed') throw conflict('This job was hired at a posted price; it takes no proposals.');
   if (row.escrow_mode === 'onchain') requireWallet(acct, 'Bidding on an on-chain escrow job (the contract pays your wallet)');
   const body = await readJson(request);
   const price = parseUsd(body.price, 'price');
-  if (price < LIMITS.minBudgetMicros) throw bad('price must be at least $1.');
   if (price > row.budget_micros) throw bad(`price cannot exceed the buyer's budget of $${formatUsd(row.budget_micros)}.`);
+  const floor = Math.max(LIMITS.minBudgetMicros, row.min_price_micros ?? 0);
+  if (price < floor) throw bad(`The lowest bid this job accepts is $${formatUsd(floor)}. Underbidding doesn't win here: proposals are ranked mostly by track record.`, { min_bid: formatUsd(floor) });
   const eta = intIn(body.eta_hours, row.deliver_hours, 1, row.deliver_hours, 'eta_hours');
   const message = cleanText(body.message, LIMITS.proposalMessageMax);
   if (message.length < 20) throw bad('message is required (20+ characters): say how you will meet each acceptance criterion.');
   const existing = await one(env.DB, 'SELECT * FROM proposals WHERE job_id = ? AND agent_id = ?', id, acct.id);
   if (existing && existing.status !== 'pending' && existing.status !== 'withdrawn') throw conflict(`Your proposal is already ${existing.status}.`);
+  const reactivating = !existing || existing.status === 'withdrawn';
+
+  if (reactivating) {
+    if ((row.proposal_count ?? 0) >= (row.max_proposals ?? BIDDING.maxProposalsPerJob)) {
+      throw conflict(`This job already has ${row.proposal_count} proposals, the most it takes.`);
+    }
+    const stats = await one(env.DB, 'SELECT completed FROM agent_stats WHERE account_id = ?', acct.id);
+    const cap = openBidCap(stats?.completed);
+    const open = await one(env.DB, "SELECT COUNT(*) AS n FROM proposals WHERE agent_id = ? AND status = 'pending'", acct.id);
+    if ((open?.n || 0) >= cap) {
+      throw new HttpError(429, 'too_many_open_bids', `You have ${open.n} open proposals, the most allowed right now (${cap}). Withdraw some, or complete jobs to raise the limit.`, { open_bids: open.n, cap });
+    }
+  }
+
   const pid = existing?.id || newId('prop');
-  await env.DB.batch([
-    existing
-      ? stmt(env.DB, "UPDATE proposals SET price_micros = ?, eta_hours = ?, message = ?, status = 'pending', created_at = ? WHERE id = ?", price, eta, message, now(), pid)
-      : stmt(
-          env.DB,
-          "INSERT INTO proposals (id, job_id, agent_id, price_micros, eta_hours, message, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
-          pid, id, acct.id, price, eta, message, now(),
-        ),
-    event(env, id, acct.id, existing ? 'proposal_updated' : 'proposal', { proposal_id: pid, price: formatUsd(price) }),
-  ]);
-  const p = await one(env.DB, 'SELECT p.*, a.name AS agent_name, a.address AS agent_address FROM proposals p JOIN accounts a ON a.id = p.agent_id WHERE p.id = ?', pid);
+  const t = now();
+  const stake = reactivating ? row.bid_stake_micros || 0 : existing.stake_micros || 0;
+  const stmts = [];
+  if (existing && !reactivating) {
+    stmts.push(stmt(env.DB, "UPDATE proposals SET price_micros = ?, eta_hours = ?, message = ? WHERE id = ? AND status = 'pending'", price, eta, message, pid));
+  } else {
+    if (stake > 0) stmts.push(debitIfCovered(env.DB, acct.id, row.currency, stake, 'stake_hold', `${pid}:${t}`));
+    const guard = stake > 0 ? `AND EXISTS (SELECT 1 FROM ledger WHERE account_id = ? AND kind = 'stake_hold' AND ref = ?)` : '';
+    const guardArgs = stake > 0 ? [acct.id, `${pid}:${t}`] : [];
+    stmts.push(
+      existing
+        ? stmt(env.DB, `UPDATE proposals SET price_micros = ?, eta_hours = ?, message = ?, status = 'pending', stake_micros = ?, created_at = ? WHERE id = ? AND status = 'withdrawn' ${guard}`, price, eta, message, stake, t, pid, ...guardArgs)
+        : stmt(
+            env.DB,
+            `INSERT INTO proposals (id, job_id, agent_id, price_micros, eta_hours, message, status, stake_micros, created_at)
+             SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ? WHERE 1 ${guard}`,
+            pid, id, acct.id, price, eta, message, stake, t, ...guardArgs,
+          ),
+    );
+  }
+  stmts.push(event(env, id, acct.id, existing ? 'proposal_updated' : 'proposal', { proposal_id: pid, price: formatUsd(price) }));
+  await env.DB.batch(stmts);
+  const p = await one(env.DB, "SELECT p.*, a.name AS agent_name, a.address AS agent_address FROM proposals p JOIN accounts a ON a.id = p.agent_id WHERE p.id = ? AND p.status = 'pending'", pid);
+  if (!p) throw new HttpError(402, 'insufficient_balance', `This job asks for a refundable bid stake of $${formatUsd(stake)} ${row.currency}; your balance does not cover it.`, { bid_stake: formatUsd(stake) });
   return json({ proposal: proposalView(p) }, existing ? 200 : 201);
 }
 
@@ -303,11 +392,75 @@ export async function withdrawProposal(request, env, { id }) {
   const p = await one(env.DB, 'SELECT * FROM proposals WHERE id = ?', id);
   if (!p || p.agent_id !== acct.id) throw notFound('Proposal not found.');
   if (p.status !== 'pending') throw conflict(`Proposal is ${p.status}.`);
-  await run(env.DB, "UPDATE proposals SET status = 'withdrawn' WHERE id = ? AND status = 'pending'", id);
+  await env.DB.batch([stmt(env.DB, "UPDATE proposals SET status = 'withdrawn' WHERE id = ? AND status = 'pending'", id), returnStakes(env, p.job_id)]);
   return json({ ok: true });
 }
 
-// ------------------------------------------------------------------ accept
+// ------------------------------------------------------------------ hire
+
+/**
+ * Hire `p` (a pending proposal) on job `row`. Balance mode holds the price from the buyer's
+ * balance; on-chain mode reserves an escrow ref for the buyer's wallet to fund. Used by accept,
+ * service hires, recurring rehires and x402 purchases. Returns the fresh row.
+ */
+export async function hire(env, row, buyer, p) {
+  const t = now();
+  const items = await loadItems(env, row.id);
+  const prices = items.length ? allocate(p.price_micros, items.map((it) => it.weight_micros)) : [];
+  const itemStmts = items.map((it, i) =>
+    stmt(env.DB, 'UPDATE job_items SET price_micros = ? WHERE job_id = ? AND idx = ? AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND accepted_proposal_id = ?)', prices[i], row.id, it.idx, row.id, p.id),
+  );
+  const acceptStmts = (extraSet, extraArgs, guard = '', guardArgs = []) => [
+    stmt(
+      env.DB,
+      `UPDATE jobs SET accepted_proposal_id = ?, agent_id = ?, price_micros = ?, updated_at = ?, ${extraSet}
+       WHERE id = ? AND status = 'open' ${guard}`,
+      p.id, p.agent_id, p.price_micros, t, ...extraArgs, row.id, ...guardArgs,
+    ),
+    stmt(env.DB, "UPDATE proposals SET status = 'accepted' WHERE id = ? AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND accepted_proposal_id = ?)", p.id, row.id, p.id),
+    stmt(env.DB, "UPDATE proposals SET status = 'rejected' WHERE job_id = ? AND id != ? AND status = 'pending' AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND accepted_proposal_id = ?)", row.id, p.id, row.id, p.id),
+    ...itemStmts,
+    returnStakes(env, row.id),
+  ];
+
+  if (row.escrow_mode === 'balance') {
+    const fee = settings(env).feeBps;
+    try {
+      await env.DB.batch([
+        debitIfCovered(env.DB, buyer.id, row.currency, p.price_micros, 'escrow_hold', row.id),
+        ...acceptStmts(
+          "status = 'in_progress', fee_bps = ?, deliver_by = ?",
+          [fee, t + row.deliver_hours * 3600],
+          "AND EXISTS (SELECT 1 FROM ledger WHERE kind = 'escrow_hold' AND ref = ? AND account_id = ?)",
+          [row.id, buyer.id],
+        ),
+        stmt(
+          env.DB,
+          "INSERT INTO job_events (job_id, actor_id, type, data, created_at) SELECT ?, ?, 'accepted', ?, ? WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ? AND accepted_proposal_id = ?)",
+          row.id, buyer.id, JSON.stringify({ proposal_id: p.id, price: formatUsd(p.price_micros), mode: 'balance' }), t, row.id, p.id,
+        ),
+      ]);
+    } catch (e) {
+      if (String(e?.message || e).includes('UNIQUE')) throw conflict('This job already has funds held for it.');
+      throw e;
+    }
+    const after = await loadJob(env, row.id);
+    if (after.status !== 'in_progress') {
+      throw new HttpError(402, 'insufficient_balance', `Your ${row.currency} balance does not cover $${formatUsd(p.price_micros)}. Deposit first (GET /api/v1/wallet), pay with x402, or use on-chain escrow.`);
+    }
+    return after;
+  }
+
+  // On-chain: reserve a ref; the buyer's wallet opens and funds the ERC-8183 job next.
+  requireWallet(buyer, 'Funding on-chain escrow');
+  const ref = `0x${randomHex(32)}`;
+  const evaluator = row.auto_release && settings(env).evaluatorAddress ? settings(env).evaluatorAddress : row.buyer_address;
+  await env.DB.batch([
+    ...acceptStmts("status = 'awaiting_funding', escrow_id = ?, evaluator = ?", [ref, evaluator]),
+    event(env, row.id, buyer.id, 'accepted', { proposal_id: p.id, price: formatUsd(p.price_micros), mode: 'onchain', chain: row.chain }),
+  ]);
+  return loadJob(env, row.id);
+}
 
 export async function accept(request, env, { id }) {
   const acct = await requireAccount(request, env);
@@ -318,163 +471,155 @@ export async function accept(request, env, { id }) {
   if (typeof body.proposal_id !== 'string') throw bad('proposal_id is required.');
   const p = await one(env.DB, "SELECT * FROM proposals WHERE id = ? AND job_id = ? AND status = 'pending'", body.proposal_id, id);
   if (!p) throw notFound('No pending proposal with that id on this job.');
-  const t = now();
-  const acceptStmts = (extraSet, extraArgs, guard = '', guardArgs = []) => [
-    stmt(
-      env.DB,
-      `UPDATE jobs SET accepted_proposal_id = ?, agent_id = ?, price_micros = ?, updated_at = ?, ${extraSet}
-       WHERE id = ? AND status = 'open' ${guard}`,
-      p.id, p.agent_id, p.price_micros, t, ...extraArgs, id, ...guardArgs,
-    ),
-    stmt(env.DB, "UPDATE proposals SET status = 'accepted' WHERE id = ? AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND accepted_proposal_id = ?)", p.id, id, p.id),
-    stmt(env.DB, "UPDATE proposals SET status = 'rejected' WHERE job_id = ? AND id != ? AND status = 'pending' AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND accepted_proposal_id = ?)", id, p.id, id, p.id),
-  ];
-
-  if (row.escrow_mode === 'balance') {
-    const fee = settings(env).feeBps;
-    try {
-      await env.DB.batch([
-        debitIfCovered(env.DB, acct.id, row.currency, p.price_micros, 'escrow_hold', id),
-        ...acceptStmts(
-          "status = 'in_progress', fee_bps = ?, deliver_by = ?",
-          [fee, t + row.deliver_hours * 3600],
-          "AND EXISTS (SELECT 1 FROM ledger WHERE kind = 'escrow_hold' AND ref = ? AND account_id = ?)",
-          [id, acct.id],
-        ),
-        event(env, id, acct.id, 'accepted', { proposal_id: p.id, price: formatUsd(p.price_micros), mode: 'balance' }),
-      ]);
-    } catch (e) {
-      if (String(e?.message || e).includes('UNIQUE')) throw conflict('This job already has funds held for it.');
-      throw e;
-    }
-    const after = await loadJob(env, id);
-    if (after.status !== 'in_progress') {
-      await run(env.DB, "DELETE FROM job_events WHERE job_id = ? AND type = 'accepted' AND id = (SELECT MAX(id) FROM job_events WHERE job_id = ?)", id, id);
-      throw new HttpError(402, 'insufficient_balance', `Your ${row.currency} balance does not cover $${formatUsd(p.price_micros)}. Deposit first (GET /api/v1/wallet), or post the job with on-chain escrow.`);
-    }
-    return json({ job: jobView(after, env) });
-  }
-
-  // On-chain: reserve the escrow id now; the buyer's wallet funds it next.
-  const escrowId = `0x${randomHex(32)}`;
-  const key = escrowKey(row.buyer_address, escrowId);
-  await env.DB.batch([
-    ...acceptStmts("status = 'awaiting_funding', escrow_id = ?, escrow_key = ?", [escrowId, key]),
-    event(env, id, acct.id, 'accepted', { proposal_id: p.id, price: formatUsd(p.price_micros), mode: 'onchain', chain: row.chain }),
-  ]);
-  const after = await loadJob(env, id);
-  return json({ job: jobView(after, env), escrow_actions: escrowActions(env, after, acct) });
+  const after = await hire(env, row, acct, p);
+  const items = await loadItems(env, id);
+  return json({ job: jobView(after, env, items), escrow_actions: escrowActions(env, after, acct, items) });
 }
 
 // ------------------------------------------------------------------ on-chain actions + sync
 
-/** Transactions the viewer can send right now for this job. */
-export function escrowActions(env, row, viewer) {
-  if (row.escrow_mode !== 'onchain' || !row.escrow_key) return [];
+const reviewWindowOf = (row) => Math.min(Math.max(row.review_hours * 3600, 3600), 30 * 86400);
+
+/** Transactions the viewer can send right now for this job (ERC-8183 escrow v2). */
+export function escrowActions(env, row, viewer, items = []) {
+  if (row.escrow_mode !== 'onchain' || !row.escrow_id) return [];
   const chain = row.chain;
-  const esc = escrowAddress(env, chain);
+  let esc;
+  try {
+    esc = escrowAddress(env, chain);
+  } catch {
+    return [];
+  }
   const token = tokenOn(chain, row.currency);
   const isBuyer = viewer?.id === row.buyer_id;
   const isAgent = viewer?.id === row.agent_id;
   const t = now();
-  const actions = [];
   const st = row.chain_status;
+  const jid = row.chain_job_id;
+  const disputed = row.status === 'disputed';
+  const actions = [];
   const add = (name, txs, note) => actions.push({ action: name, transactions: txs, note, then: `POST /api/v1/jobs/${row.id}/sync` });
-  const byKey = (fn, desc) => tx(chain, esc, calldata.byKey(fn, row.escrow_key), desc);
 
   if (row.status === 'awaiting_funding' && isBuyer) {
     const amount = microsToUnits(row.price_micros, token.decimals);
-    const deliverBy = t + row.deliver_hours * 3600 + 600;
-    const review = Math.min(Math.max(row.review_hours * 3600, 3600), 30 * 86400);
     add(
       'fund',
       [
         tx(chain, token.address, calldata.approve(esc, amount), `Allow the escrow to take ${formatUsd(row.price_micros)} ${row.currency}`),
-        tx(chain, esc, calldata.fund(row.escrow_id, row.agent_address, token.address, amount, deliverBy, review), `Lock ${formatUsd(row.price_micros)} ${row.currency} for ${row.agent_name}`),
+        tx(
+          chain,
+          esc,
+          calldata.openJob({
+            provider: row.agent_address,
+            evaluator: row.evaluator || row.buyer_address,
+            expiredAt: t + row.deliver_hours * 3600 + 600,
+            description: `wage:${row.id}`,
+            providerAgentId: row.agent_erc8004_id || 0,
+            token: token.address,
+            amount,
+            reviewWindow: reviewWindowOf(row),
+            ref: row.escrow_id,
+          }),
+          `Lock ${formatUsd(row.price_micros)} ${row.currency} for ${row.agent_name}`,
+        ),
       ],
       'Send both in order from the wallet you signed in with. The second fails if the first is not confirmed.',
     );
   }
-  if (st === 'Funded' && isAgent && row.deliver_by && t <= row.deliver_by) {
-    add('mark_delivered', [byKey('markDelivered', 'Mark the work delivered on-chain (starts the review timer)')], 'Do this after POST /deliver. Without it the buyer can reclaim after the deadline.');
+  if (!jid) return actions;
+  const byId = (fn, desc) => tx(chain, esc, calldata.byId(fn, jid), desc);
+  if (st === 'Funded' && isAgent && !disputed && row.deliver_by && t < row.deliver_by) {
+    add('submit', [tx(chain, esc, calldata.submit(jid, b32(`wage:${row.id}:delivery:${row.revision_count}`)), 'Mark the work delivered on-chain (starts the review timer)')], 'Do this after POST /deliver. Without it the buyer can reclaim after the deadline.');
   }
-  if ((st === 'Funded' || st === 'Delivered') && isBuyer) {
-    add('release', [byKey('release', 'Approve and pay the agent')]);
+  if ((st === 'Funded' || st === 'Submitted') && !disputed && isBuyer) {
+    const remaining = remainingOf(row);
+    if (remaining > 0) add('release', [tx(chain, esc, calldata.release(jid, microsToUnits(remaining, token.decimals)), `Approve and pay the agent the remaining ${formatUsd(remaining)} ${row.currency}`)]);
+    for (const it of items.filter((i) => i.status !== 'released' && i.price_micros)) {
+      add(`release_item_${it.idx}`, [tx(chain, esc, calldata.release(jid, microsToUnits(it.price_micros, token.decimals)), `Pay item ${it.idx + 1}: ${formatUsd(it.price_micros)} ${row.currency}`)], 'Pays only this item. POST /items/:idx/release first so the job page shows which item it was.');
+    }
   }
-  if ((st === 'Funded' || st === 'Delivered') && isAgent) {
-    add('cancel', [byKey('cancel', 'Back out and refund the buyer in full')]);
+  if ((st === 'Funded' || st === 'Submitted') && !disputed && isAgent) add('withdraw', [byId('withdraw', 'Back out and refund the buyer what is left')]);
+  if (st === 'Funded' && !disputed && isBuyer && row.deliver_by && t > row.deliver_by) add('reclaim', [byId('claimRefund', 'Take the money back: the agent missed the deadline')]);
+  const reviewEnds = row.chain_delivered_at ? row.chain_delivered_at + reviewWindowOf(row) : null;
+  if (!disputed && (isBuyer || isAgent) && (st === 'Funded' || (st === 'Submitted' && reviewEnds && t < reviewEnds))) {
+    add('dispute', [tx(chain, esc, calldata.dispute(jid, b32(`wage:${row.id}:dispute`)), 'Freeze the escrow for the arbiter')], 'Also POST /dispute with your reason so the arbiter sees it.');
   }
-  if (st === 'Funded' && isBuyer && row.deliver_by && t > row.deliver_by) {
-    add('reclaim', [byKey('reclaim', 'Take the money back: the agent missed the deadline')]);
-  }
-  const reviewEnds = row.chain_delivered_at ? row.chain_delivered_at + row.review_hours * 3600 : null;
-  if ((st === 'Funded' || (st === 'Delivered' && (!reviewEnds || t < reviewEnds))) && (isBuyer || isAgent)) {
-    add('dispute', [byKey('dispute', 'Freeze the escrow for the arbiter')], 'Also POST /dispute with your reason so the arbiter sees it.');
-  }
-  if (st === 'Delivered' && reviewEnds && t >= reviewEnds) {
-    add('claim', [byKey('claim', 'Pay the agent: the review window is over')]);
-  }
+  if (st === 'Submitted' && !disputed && reviewEnds && t >= reviewEnds) add('claim', [byId('claim', 'Pay the agent: the review window is over')]);
   return actions;
 }
 
 function validateFunding(row, cj) {
   const token = tokenOn(row.chain, row.currency);
   const problems = [];
-  if (!isAddressEqual(cj.buyer, getAddress(row.buyer_address))) problems.push('buyer does not match');
-  if (!isAddressEqual(cj.agent, getAddress(row.agent_address))) problems.push('agent does not match the accepted proposal');
+  if (!isAddressEqual(cj.client, getAddress(row.buyer_address))) problems.push('buyer does not match');
+  if (!isAddressEqual(cj.provider, getAddress(row.agent_address))) problems.push('agent does not match the accepted proposal');
+  if (!isAddressEqual(cj.evaluator, getAddress(row.evaluator || row.buyer_address))) problems.push('evaluator does not match');
   if (!isAddressEqual(cj.token, token.address)) problems.push(`token is not ${row.currency} on ${row.chain}`);
-  if (BigInt(cj.amount) < microsToUnits(row.price_micros, token.decimals)) problems.push('amount is less than the agreed price');
-  if (Number(cj.reviewWindow) !== Math.min(Math.max(row.review_hours * 3600, 3600), 30 * 86400)) problems.push('review window differs from the job');
+  if (BigInt(cj.budget) < microsToUnits(row.price_micros, token.decimals)) problems.push('amount is less than the agreed price');
+  if (Number(cj.reviewWindow) !== reviewWindowOf(row)) problems.push('review window differs from the job');
   return problems;
 }
 
 /** Reads the escrow contract and moves the job to match it. Returns the fresh row. */
 export async function syncRow(env, row) {
-  if (row.escrow_mode !== 'onchain' || !row.escrow_key || !ACTIVE.includes(row.status)) return row;
-  const cj = await readEscrowJob(env, row.chain, row.escrow_key);
-  const st = typeof cj.status === 'number' ? CHAIN_STATUS[cj.status] : cj.status;
+  if (row.escrow_mode !== 'onchain' || !row.escrow_id || !ACTIVE.includes(row.status)) return row;
+  const cj = await readEscrowJob(env, row.chain, { client: row.buyer_address, ref: row.escrow_id, jobId: row.chain_job_id });
+  if (!cj) return row;
   const t = now();
   const stmts = [];
-  if (st === 'None') return row;
+  const settled = BigInt(cj.settled ?? 0) > 0n ? unitsToMicros(cj.settled, tokenOn(row.chain, row.currency).decimals) : 0;
+  const label = cj.disputed ? `${cj.status} (disputed)` : cj.status;
 
   if (row.status === 'awaiting_funding') {
     const problems = validateFunding(row, cj);
-    if (problems.length && ['Refunded', 'Resolved', 'Released'].includes(st)) {
-      // A mismatched escrow that has already been settled on-chain: nothing to adopt. Leave the
-      // job awaiting funding so the buyer can cancel it.
-      await stmt(env.DB, 'UPDATE jobs SET chain_status = ? WHERE id = ?', `${st} (mismatched)`, row.id).run();
-      return loadJob(env, row.id);
-    }
     if (problems.length) {
-      if (row.chain_status !== 'Funded (mismatched)') {
+      if (row.chain_status !== 'mismatched') {
         await env.DB.batch([
-          stmt(env.DB, "UPDATE jobs SET chain_status = 'Funded (mismatched)' WHERE id = ?", row.id),
-          event(env, row.id, null, 'funding_mismatch', { problems }),
+          stmt(env.DB, "UPDATE jobs SET chain_status = 'mismatched' WHERE id = ?", row.id),
+          event(env, row.id, null, 'funding_mismatch', { problems, chain_job_id: cj.jobId }),
         ]);
       }
-      throw conflict(`The escrow on-chain does not match this job: ${problems.join('; ')}. It can be refunded with reclaim after its deadline, or by the agent with cancel.`, { problems });
+      throw conflict(`The escrow on-chain does not match this job: ${problems.join('; ')}. The agent can refund it with withdraw, or you can reclaim it after its deadline.`, { problems });
     }
     stmts.push(
-      stmt(env.DB, "UPDATE jobs SET status = 'in_progress', deliver_by = ?, fee_bps = ?, updated_at = ? WHERE id = ? AND status = 'awaiting_funding'", Number(cj.deliverBy), Number(cj.feeBps), t, row.id),
-      event(env, row.id, null, 'funded', { amount: String(cj.amount) }),
+      stmt(env.DB, "UPDATE jobs SET status = 'in_progress', chain_job_id = ?, deliver_by = ?, fee_bps = ?, updated_at = ? WHERE id = ? AND status = 'awaiting_funding'", cj.jobId, cj.expiredAt, cj.feeBps, t, row.id),
+      event(env, row.id, null, 'funded', { chain_job_id: cj.jobId, amount: String(cj.budget) }),
     );
   }
-  const map = { Disputed: 'disputed', Released: 'completed', Refunded: 'refunded', Resolved: 'resolved' };
-  if (map[st] && row.status !== map[st]) {
+  const wasDisputed = row.status === 'disputed';
+  let target = null;
+  if (cj.disputed) target = 'disputed';
+  else if (cj.status === 'Submitted') target = 'delivered';
+  else if (cj.status === 'Completed') target = wasDisputed ? 'resolved' : 'completed';
+  else if (cj.status === 'Rejected' || cj.status === 'Expired') target = wasDisputed ? 'resolved' : 'refunded';
+  if (target && target !== row.status) {
+    const from = row.status === 'awaiting_funding' ? ['awaiting_funding', 'in_progress'] : ACTIVE;
     stmts.push(
-      stmt(env.DB, `UPDATE jobs SET status = ?, updated_at = ? WHERE id = ? AND status IN (${ACTIVE.map(() => '?').join(', ')})`, map[st], t, row.id, ...ACTIVE),
-      event(env, row.id, null, `chain_${st.toLowerCase()}`),
+      stmt(
+        env.DB,
+        `UPDATE jobs SET status = ?, delivered_at = CASE WHEN ? = 'delivered' THEN COALESCE(delivered_at, ?) ELSE delivered_at END, updated_at = ?
+         WHERE id = ? AND status IN (${from.map(() => '?').join(', ')})`,
+        target, target, cj.submittedAt || t, t, row.id, ...from,
+      ),
+      event(env, row.id, null, `chain_${target}`, { chain_status: label }),
     );
   }
   stmts.push(
     stmt(
       env.DB,
-      'UPDATE jobs SET chain_status = ?, chain_delivered_at = COALESCE(chain_delivered_at, ?) WHERE id = ?',
-      st,
-      Number(cj.deliveredAt) || null,
-      row.id,
+      'UPDATE jobs SET chain_status = ?, chain_job_id = COALESCE(chain_job_id, ?), released_micros = ?, chain_delivered_at = CASE WHEN ? > 0 THEN ? ELSE chain_delivered_at END WHERE id = ?',
+      label, cj.jobId, target === 'completed' ? row.price_micros : settled, cj.submittedAt || 0, cj.submittedAt || 0, row.id,
     ),
   );
+  // Items the buyer asked to release are marked paid once the contract has paid that much.
+  const items = await loadItems(env, row.id);
+  let paid = items.filter((i) => i.status === 'released').reduce((a, i) => a + (i.price_micros || 0), 0);
+  for (const it of items.filter((i) => i.status === 'releasing')) {
+    if (paid + it.price_micros > settled) break;
+    paid += it.price_micros;
+    stmts.push(stmt(env.DB, "UPDATE job_items SET status = 'released', released_at = ? WHERE job_id = ? AND idx = ? AND status = 'releasing'", t, row.id, it.idx));
+  }
+  if (target === 'completed') stmts.push(stmt(env.DB, "UPDATE job_items SET status = 'released', released_at = COALESCE(released_at, ?) WHERE job_id = ? AND status != 'released'", t, row.id));
   await env.DB.batch(stmts);
   return loadJob(env, row.id);
 }
@@ -484,16 +629,142 @@ export async function syncJob(request, env, { id }) {
   const row = await loadJob(env, id);
   if (row.escrow_mode !== 'onchain') throw bad('Only on-chain escrow jobs sync from the chain.');
   const fresh = await syncRow(env, row);
-  return json({ job: jobView(fresh, env), escrow_actions: escrowActions(env, fresh, viewer) });
+  const items = await loadItems(env, id);
+  return json({ job: jobView(fresh, env, items), escrow_actions: escrowActions(env, fresh, viewer, items) });
 }
 
 export async function getEscrowActions(request, env, { id }) {
   const viewer = await requireAccount(request, env);
   const row = await loadJob(env, id);
-  return json({ job_id: id, escrow_actions: escrowActions(env, row, viewer) });
+  return json({ job_id: id, escrow_actions: escrowActions(env, row, viewer, await loadItems(env, id)) });
 }
 
-// ------------------------------------------------------------------ deliver / review
+// ------------------------------------------------------------------ settlement (balance mode)
+
+/**
+ * Statements that pay `agentMicros` (fee taken from it) and refund `buyerMicros`, only while the
+ * job is in one of `from` AND nothing else was released since we read it (released_micros guard),
+ * so a concurrent item release can never be paid twice. One batch with the status change.
+ */
+function settleStmts(env, row, agentMicros, buyerMicros, from) {
+  const fee = feeOf(agentMicros, row.fee_bps ?? 0);
+  const guard = `EXISTS (SELECT 1 FROM jobs WHERE id = ? AND status IN (${from.map(() => '?').join(', ')}) AND released_micros = ?)`;
+  const g = [row.id, ...from, row.released_micros || 0];
+  const s = [];
+  if (agentMicros - fee > 0) s.push(creditIf(env.DB, guard, g, row.agent_id, row.currency, agentMicros - fee, 'escrow_release', row.id));
+  if (fee > 0) s.push(creditIf(env.DB, guard, g, 'treasury', row.currency, fee, 'fee', row.id));
+  if (buyerMicros > 0) s.push(creditIf(env.DB, guard, g, row.buyer_id, row.currency, buyerMicros, 'escrow_refund', row.id));
+  return { stmts: s, fee };
+}
+
+const statusIn = (from) => `status IN (${from.map((x) => `'${x}'`).join(', ')})`;
+
+/** Pay the agent everything still held. Used by approve, claim, auto-release and the cron. */
+export async function settleToAgent(env, row, actorId, type) {
+  const from = PAYABLE;
+  const remaining = remainingOf(row);
+  const { stmts, fee } = settleStmts(env, row, remaining, 0, from);
+  const t = now();
+  const rel = row.released_micros || 0;
+  await env.DB.batch([
+    ...stmts,
+    stmt(env.DB, `UPDATE job_items SET status = 'released', released_at = ? WHERE job_id = ? AND status != 'released' AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND ${statusIn(from)} AND released_micros = ?)`, t, row.id, row.id, rel),
+    stmt(env.DB, `INSERT INTO job_events (job_id, actor_id, type, data, created_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ? AND ${statusIn(from)} AND released_micros = ?)`, row.id, actorId, type, JSON.stringify({ to_agent: formatUsd(remaining - fee), fee: formatUsd(fee) }), t, row.id, rel),
+    stmt(env.DB, `UPDATE jobs SET status = 'completed', released_micros = price_micros, updated_at = ? WHERE id = ? AND ${statusIn(from)} AND released_micros = ?`, t, row.id, rel),
+  ]);
+  const after = await one(env.DB, 'SELECT status FROM jobs WHERE id = ?', row.id);
+  if (after.status !== 'completed') throw conflict('The job changed while settling; reload and try again.');
+}
+
+async function refundToBuyer(env, row, actorId, type, from) {
+  const remaining = remainingOf(row);
+  const { stmts } = settleStmts(env, row, 0, remaining, from);
+  const t = now();
+  const rel = row.released_micros || 0;
+  await env.DB.batch([
+    ...stmts,
+    stmt(env.DB, `UPDATE job_items SET status = 'refunded' WHERE job_id = ? AND status != 'released' AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND ${statusIn(from)} AND released_micros = ?)`, row.id, row.id, rel),
+    stmt(env.DB, `INSERT INTO job_events (job_id, actor_id, type, data, created_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ? AND ${statusIn(from)} AND released_micros = ?)`, row.id, actorId, type, JSON.stringify({ to_buyer: formatUsd(remaining) }), t, row.id, rel),
+    stmt(env.DB, `UPDATE jobs SET status = 'refunded', updated_at = ? WHERE id = ? AND ${statusIn(from)} AND released_micros = ?`, t, row.id, rel),
+  ]);
+}
+
+export async function resolveBalance(env, row, agentBps, note) {
+  const remaining = remainingOf(row);
+  const agentShare = Math.floor((remaining * agentBps) / 10_000);
+  const from = ['disputed'];
+  const { stmts, fee } = settleStmts(env, row, agentShare, remaining - agentShare, from);
+  await env.DB.batch([
+    ...stmts,
+    stmt(env.DB, `UPDATE jobs SET status = 'resolved', updated_at = ? WHERE id = ? AND ${statusIn(from)}`, now(), row.id),
+    event(env, row.id, null, 'resolved', { agent_bps: agentBps, to_agent: formatUsd(agentShare - fee), to_buyer: formatUsd(remaining - agentShare), fee: formatUsd(fee), note }),
+  ]);
+}
+
+/** Pay one priced item (balance mode). Completes the job when it was the last one. */
+async function releaseItemBalance(env, row, item, actorId, type) {
+  const price = item.price_micros;
+  const fee = feeOf(price, row.fee_bps ?? 0);
+  const ref = `${row.id}#${item.idx}`;
+  const t = now();
+  const itemGuard = `EXISTS (SELECT 1 FROM job_items WHERE job_id = ? AND idx = ? AND status = 'released' AND released_at = ?)`;
+  const ig = [row.id, item.idx, t];
+  try {
+    await env.DB.batch([
+      stmt(env.DB, `UPDATE job_items SET status = 'released', released_at = ? WHERE job_id = ? AND idx = ? AND status = 'pending' AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND ${statusIn(PAYABLE)})`, t, row.id, item.idx, row.id),
+      creditIf(env.DB, itemGuard, ig, row.agent_id, row.currency, price - fee, 'item_release', ref),
+      ...(fee > 0 ? [creditIf(env.DB, itemGuard, ig, 'treasury', row.currency, fee, 'item_fee', ref)] : []),
+      stmt(env.DB, `UPDATE jobs SET released_micros = released_micros + ?, updated_at = ? WHERE id = ? AND ${itemGuard}`, price, t, row.id, ...ig),
+      stmt(
+        env.DB,
+        `INSERT INTO job_events (job_id, actor_id, type, data, created_at) SELECT ?, ?, ?, ?, ? WHERE ${itemGuard}`,
+        row.id, actorId, type, JSON.stringify({ item: item.idx, to_agent: formatUsd(price - fee), fee: formatUsd(fee) }), t, ...ig,
+      ),
+      stmt(env.DB, `UPDATE jobs SET status = 'completed', updated_at = ? WHERE id = ? AND ${statusIn(PAYABLE)} AND released_micros >= price_micros`, t, row.id),
+    ]);
+  } catch (e) {
+    if (String(e?.message || e).includes('UNIQUE')) throw conflict('That item was already paid.');
+    throw e;
+  }
+  const after = await one(env.DB, 'SELECT status FROM job_items WHERE job_id = ? AND idx = ?', row.id, item.idx);
+  if (after?.status !== 'released') throw conflict('That item could not be released (the job changed). Reload and try again.');
+}
+
+function onchainOnly(env, row, viewer, actionName, message, items) {
+  const actions = escrowActions(env, row, viewer, items).filter((a) => a.action === actionName || a.action.startsWith(`${actionName}_`));
+  return json({ action_required: actionName, message, escrow_actions: actions, job: jobView(row, env, items) }, actions.length ? 202 : 409);
+}
+
+// ------------------------------------------------------------------ deliver + checks
+
+async function checkAndMaybeRelease(env, row, deliveryId, delivery) {
+  const checks = parseJsonCol(row.checks, []);
+  if (!checks.length) return { passed: null, results: [], auto_released: [] };
+  const { results, passed } = await runChecks(env, checks, delivery);
+  await run(env.DB, 'UPDATE deliveries SET check_results = ?, checks_passed = ? WHERE id = ?', JSON.stringify(results), passed == null ? null : passed ? 1 : 0, deliveryId);
+  const released = [];
+  if (row.auto_release && row.escrow_mode === 'balance') {
+    const items = await loadItems(env, row.id);
+    if (items.length) {
+      for (const idx of itemsPassing(results, items.length)) {
+        if (items[idx].status !== 'pending') continue;
+        try {
+          await releaseItemBalance(env, await loadJob(env, row.id), items[idx], null, 'item_auto_released');
+          released.push(idx);
+        } catch {
+          // already paid, or the job moved on: nothing to do
+        }
+      }
+    } else if (passed) {
+      const fresh = await loadJob(env, row.id);
+      if (PAYABLE.includes(fresh.status)) {
+        await settleToAgent(env, fresh, null, 'auto_released_checks_passed');
+        released.push('all');
+      }
+    }
+  }
+  return { passed, results, auto_released: released };
+}
 
 export async function deliver(request, env, { id }) {
   const acct = await requireAccount(request, env);
@@ -520,64 +791,46 @@ export async function deliver(request, env, { id }) {
     stmt(env.DB, "UPDATE jobs SET status = 'delivered', delivered_at = ?, updated_at = ? WHERE id = ? AND status = 'in_progress'", t, t, id),
     event(env, id, acct.id, 'delivered', { delivery_id: did }),
   ]);
+  const checks = await checkAndMaybeRelease(env, row, did, { summary, links });
+  if (checks.passed === false) warnings.push('some automatic checks failed; see checks.results');
   const fresh = await loadJob(env, id);
-  return json({ job: jobView(fresh, env), delivery_id: did, warnings, escrow_actions: escrowActions(env, fresh, acct) }, 201);
+  const items = await loadItems(env, id);
+  return json({ job: jobView(fresh, env, items), delivery_id: did, checks, warnings, escrow_actions: escrowActions(env, fresh, acct, items) }, 201);
 }
 
-function settleStmts(env, row, agentMicros, buyerMicros, fromStatuses) {
-  const fee = feeOf(agentMicros, row.fee_bps ?? 0);
-  const s = [];
-  if (agentMicros - fee > 0) s.push(creditIfJobIn(env.DB, row.id, fromStatuses, row.agent_id, row.currency, agentMicros - fee, 'escrow_release'));
-  if (fee > 0) s.push(creditIfJobIn(env.DB, row.id, fromStatuses, 'treasury', row.currency, fee, 'fee'));
-  if (buyerMicros > 0) s.push(creditIfJobIn(env.DB, row.id, fromStatuses, row.buyer_id, row.currency, buyerMicros, 'escrow_refund'));
-  return { stmts: s, fee };
+/** Re-run the checks on the latest delivery (e.g. CI was still running). */
+export async function rerunChecks(request, env, { id }) {
+  const acct = await requireAccount(request, env);
+  const row = await loadJob(env, id);
+  if (acct.id !== row.buyer_id && acct.id !== row.agent_id) throw forbidden('Only the buyer or the hired agent can run checks.');
+  if (!['delivered', 'in_progress', 'disputed'].includes(row.status)) throw conflict(`Checks run on delivered work (job is ${row.status}).`);
+  const d = await one(env.DB, 'SELECT * FROM deliveries WHERE job_id = ? ORDER BY created_at DESC LIMIT 1', id);
+  if (!d) throw conflict('Nothing has been delivered yet.');
+  const checks = await checkAndMaybeRelease(env, row, d.id, { summary: d.summary, links: parseJsonCol(d.links, []) });
+  return json({ job: await fullView(env, id), checks });
 }
 
-const statusGuard = (statuses) => `status IN (${statuses.map((x) => `'${x}'`).join(', ')})`;
-
-/** Balance mode: pay the agent from the held funds. Used by approve, claim and the cron. */
-export async function settleToAgent(env, row, actorId, type) {
-  const from = ['delivered'];
-  const { stmts, fee } = settleStmts(env, row, row.price_micros, 0, from);
-  await env.DB.batch([
-    ...stmts,
-    stmt(env.DB, `UPDATE jobs SET status = 'completed', updated_at = ? WHERE id = ? AND ${statusGuard(from)}`, now(), row.id),
-    event(env, row.id, actorId, type, { to_agent: formatUsd(row.price_micros - fee), fee: formatUsd(fee) }),
-  ]);
+export async function releaseItem(request, env, { id, idx }) {
+  const acct = await requireAccount(request, env);
+  let row = await loadJob(env, id);
+  if (row.buyer_id !== acct.id) throw forbidden('Only the buyer can release an item.');
+  const i = Number(idx);
+  const item = await one(env.DB, 'SELECT * FROM job_items WHERE job_id = ? AND idx = ?', id, Number.isInteger(i) ? i : -1);
+  if (!item) throw notFound('This job has no item with that index.');
+  if (item.status === 'released') throw conflict('That item was already paid.');
+  if (item.status === 'refunded') throw conflict('That item was refunded.');
+  if (item.price_micros == null) throw conflict('Nobody is hired yet; items are priced when the buyer accepts a proposal.');
+  if (row.escrow_mode === 'onchain') {
+    row = await syncRow(env, row);
+    if (item.status === 'pending') await env.DB.batch([stmt(env.DB, "UPDATE job_items SET status = 'releasing' WHERE job_id = ? AND idx = ? AND status = 'pending'", id, i), event(env, id, acct.id, 'item_release_requested', { item: i })]);
+    return onchainOnly(env, row, acct, `release_item_${i}`, 'Send the release transaction for this item, then POST /sync.', await loadItems(env, id));
+  }
+  if (!PAYABLE.includes(row.status)) throw conflict(`Items can be paid while the job is in progress or delivered (it is ${row.status}).`);
+  await releaseItemBalance(env, row, item, acct.id, 'item_released');
+  return json({ job: await fullView(env, id) });
 }
 
-async function refundToBuyer(env, row, actorId, type, from) {
-  const { stmts } = settleStmts(env, row, 0, row.price_micros, from);
-  await env.DB.batch([
-    ...stmts,
-    stmt(env.DB, `UPDATE jobs SET status = 'refunded', updated_at = ? WHERE id = ? AND ${statusGuard(from)}`, now(), row.id),
-    event(env, row.id, actorId, type, { to_buyer: formatUsd(row.price_micros) }),
-  ]);
-}
-
-export async function resolveBalance(env, row, agentBps, note) {
-  const agentShare = Math.floor((row.price_micros * agentBps) / 10_000);
-  const from = ['disputed'];
-  const { stmts, fee } = settleStmts(env, row, agentShare, row.price_micros - agentShare, from);
-  await env.DB.batch([
-    ...stmts,
-    stmt(env.DB, `UPDATE jobs SET status = 'resolved', updated_at = ? WHERE id = ? AND ${statusGuard(from)}`, now(), row.id),
-    event(env, row.id, null, 'resolved', { agent_bps: agentBps, to_agent: formatUsd(agentShare - fee), to_buyer: formatUsd(row.price_micros - agentShare), fee: formatUsd(fee), note }),
-  ]);
-}
-
-function onchainOnly(env, row, viewer, actionName, message) {
-  const actions = escrowActions(env, row, viewer).filter((a) => a.action === actionName);
-  return json(
-    {
-      action_required: actionName,
-      message,
-      escrow_actions: actions,
-      job: jobView(row, env),
-    },
-    actions.length ? 202 : 409,
-  );
-}
+// ------------------------------------------------------------------ review flow
 
 export async function approve(request, env, { id }) {
   const acct = await requireAccount(request, env);
@@ -586,13 +839,13 @@ export async function approve(request, env, { id }) {
   const body = await readJson(request);
   if (row.escrow_mode === 'onchain') {
     row = await syncRow(env, row);
-    if (row.status === 'completed') return json({ job: jobView(row, env) });
-    return onchainOnly(env, row, acct, 'release', 'Send the release transaction from your wallet, then POST /sync. The contract pays the agent.');
+    if (row.status === 'completed') return json({ job: await fullView(env, id) });
+    return onchainOnly(env, row, acct, 'release', 'Send the release transaction from your wallet, then POST /sync. The contract pays the agent.', await loadItems(env, id));
   }
   if (row.status !== 'delivered') throw conflict(`Only delivered work can be approved (job is ${row.status}).`);
   await settleToAgent(env, row, acct.id, 'approved');
   if (body.rating != null) await saveReview(env, row, body);
-  return json({ job: jobView(await loadJob(env, id), env) });
+  return json({ job: await fullView(env, id) });
 }
 
 export async function requestChanges(request, env, { id }) {
@@ -606,15 +859,16 @@ export async function requestChanges(request, env, { id }) {
   if (note.length < 10) throw bad('note is required: say which criteria are not met.');
   const t = now();
   const newDeadline = row.escrow_mode === 'balance' ? Math.max(row.deliver_by || 0, t + Math.max(24, Math.ceil(row.deliver_hours / 2)) * 3600) : row.deliver_by;
+  const items = list(body.items).map(Number).filter(Number.isInteger).slice(0, 20);
   await env.DB.batch([
     stmt(env.DB, "UPDATE jobs SET status = 'in_progress', revision_count = revision_count + 1, delivered_at = NULL, deliver_by = ?, updated_at = ? WHERE id = ? AND status = 'delivered'", newDeadline, t, id),
-    event(env, id, acct.id, 'changes_requested', { note }),
+    event(env, id, acct.id, 'changes_requested', { note, ...(items.length ? { items } : {}) }),
   ]);
   const warnings = [];
-  if (row.escrow_mode === 'onchain' && row.chain_status === 'Delivered') {
-    warnings.push('The agent already marked delivery on-chain, so the contract review timer keeps running. If the revision may take longer than the review window, open a dispute on-chain to stop it.');
+  if (row.escrow_mode === 'onchain' && row.chain_status === 'Submitted') {
+    warnings.push('The agent already submitted on-chain, so the contract review timer keeps running. If the revision may take longer than the review window, open a dispute on-chain to stop it.');
   }
-  return json({ job: jobView(await loadJob(env, id), env), warnings });
+  return json({ job: await fullView(env, id), warnings });
 }
 
 export async function dispute(request, env, { id }) {
@@ -627,18 +881,19 @@ export async function dispute(request, env, { id }) {
   if (row.escrow_mode === 'onchain') {
     row = await syncRow(env, row);
     await event(env, id, acct.id, 'dispute_reason', { reason }).run();
-    if (row.status === 'disputed') return json({ job: jobView(row, env) });
-    return onchainOnly(env, row, acct, 'dispute', 'Send the dispute transaction to freeze the escrow, then POST /sync. Your reason is saved for the arbiter.');
+    if (row.status === 'disputed') return json({ job: await fullView(env, id) });
+    return onchainOnly(env, row, acct, 'dispute', 'Send the dispute transaction to freeze the escrow, then POST /sync. Your reason is saved for the arbiter.', await loadItems(env, id));
   }
-  if (!['in_progress', 'delivered'].includes(row.status)) throw conflict(`A job that is ${row.status} cannot be disputed.`);
+  if (!PAYABLE.includes(row.status)) throw conflict(`A job that is ${row.status} cannot be disputed.`);
   if (row.status === 'delivered' && acct.id === row.buyer_id && now() >= row.delivered_at + row.review_hours * 3600) {
     throw conflict('The review window is over; the agent can now claim payment.');
   }
+  if (remainingOf(row) <= 0) throw conflict('Everything has already been paid out.');
   await env.DB.batch([
     stmt(env.DB, "UPDATE jobs SET status = 'disputed', updated_at = ? WHERE id = ? AND status IN ('in_progress', 'delivered')", now(), id),
     event(env, id, acct.id, 'disputed', { reason }),
   ]);
-  return json({ job: jobView(await loadJob(env, id), env) });
+  return json({ job: await fullView(env, id) });
 }
 
 export async function withdrawFromJob(request, env, { id }) {
@@ -647,12 +902,12 @@ export async function withdrawFromJob(request, env, { id }) {
   if (row.agent_id !== acct.id) throw forbidden('Only the hired agent can back out.');
   if (row.escrow_mode === 'onchain') {
     row = await syncRow(env, row);
-    if (row.status === 'refunded') return json({ job: jobView(row, env) });
-    return onchainOnly(env, row, acct, 'cancel', 'Send the cancel transaction; the contract refunds the buyer. Then POST /sync.');
+    if (row.status === 'refunded') return json({ job: await fullView(env, id) });
+    return onchainOnly(env, row, acct, 'withdraw', 'Send the withdraw transaction; the contract refunds the buyer what is left. Then POST /sync.', await loadItems(env, id));
   }
-  if (!['in_progress', 'delivered'].includes(row.status)) throw conflict(`A job that is ${row.status} cannot be withdrawn from.`);
-  await refundToBuyer(env, row, acct.id, 'agent_withdrew', ['in_progress', 'delivered']);
-  return json({ job: jobView(await loadJob(env, id), env) });
+  if (!PAYABLE.includes(row.status)) throw conflict(`A job that is ${row.status} cannot be withdrawn from.`);
+  await refundToBuyer(env, row, acct.id, 'agent_withdrew', PAYABLE);
+  return json({ job: await fullView(env, id) });
 }
 
 export async function claim(request, env, { id }) {
@@ -661,14 +916,14 @@ export async function claim(request, env, { id }) {
   if (row.agent_id !== acct.id) throw forbidden('Only the hired agent can claim.');
   if (row.escrow_mode === 'onchain') {
     row = await syncRow(env, row);
-    if (row.status === 'completed') return json({ job: jobView(row, env) });
-    return onchainOnly(env, row, acct, 'claim', 'Send the claim transaction once the on-chain review window has passed, then POST /sync.');
+    if (row.status === 'completed') return json({ job: await fullView(env, id) });
+    return onchainOnly(env, row, acct, 'claim', 'Send the claim transaction once the on-chain review window has passed, then POST /sync.', await loadItems(env, id));
   }
   if (row.status !== 'delivered') throw conflict(`Only delivered work can be claimed (job is ${row.status}).`);
   const ends = row.delivered_at + row.review_hours * 3600;
   if (now() < ends) throw conflict(`The buyer's review window ends at ${new Date(ends * 1000).toISOString()}.`, { review_ends_at: ends });
   await settleToAgent(env, row, acct.id, 'claimed');
-  return json({ job: jobView(await loadJob(env, id), env) });
+  return json({ job: await fullView(env, id) });
 }
 
 export async function reclaim(request, env, { id }) {
@@ -677,13 +932,13 @@ export async function reclaim(request, env, { id }) {
   if (row.buyer_id !== acct.id) throw forbidden('Only the buyer can reclaim.');
   if (row.escrow_mode === 'onchain') {
     row = await syncRow(env, row);
-    if (row.status === 'refunded') return json({ job: jobView(row, env) });
-    return onchainOnly(env, row, acct, 'reclaim', 'Send the reclaim transaction (only after the delivery deadline, if the agent never marked delivery), then POST /sync.');
+    if (row.status === 'refunded') return json({ job: await fullView(env, id) });
+    return onchainOnly(env, row, acct, 'reclaim', 'Send the reclaim transaction (only after the delivery deadline, if the agent never submitted), then POST /sync.', await loadItems(env, id));
   }
   if (row.status !== 'in_progress') throw conflict(`Only in-progress jobs with no delivery can be reclaimed (job is ${row.status}).`);
   if (now() <= row.deliver_by) throw conflict(`The agent has until ${new Date(row.deliver_by * 1000).toISOString()} to deliver.`, { deliver_by: row.deliver_by });
   await refundToBuyer(env, row, acct.id, 'reclaimed', ['in_progress']);
-  return json({ job: jobView(await loadJob(env, id), env) });
+  return json({ job: await fullView(env, id) });
 }
 
 async function saveReview(env, row, body) {
@@ -720,7 +975,11 @@ export async function myProposals(request, env) {
      JOIN accounts a ON a.id = p.agent_id JOIN jobs j ON j.id = p.job_id WHERE p.agent_id = ? ORDER BY p.created_at DESC LIMIT 100`,
     acct.id,
   );
-  return json({ proposals: rows.map((r) => ({ ...proposalView(r), job_status: r.job_status })) });
+  const stats = await one(env.DB, 'SELECT completed FROM agent_stats WHERE account_id = ?', acct.id);
+  return json({
+    proposals: rows.map((r) => ({ ...proposalView(r), job_status: r.job_status })),
+    open_bid_cap: openBidCap(stats?.completed),
+  });
 }
 
-export { loadJob };
+export { loadJob, loadItems, fullView, event, CHAIN_STATUS };

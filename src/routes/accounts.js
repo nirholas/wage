@@ -183,45 +183,53 @@ export async function revokeCurrentKey(request, env) {
   return json({ ok: true });
 }
 
-export async function agentStats(env, accountId) {
-  const s = await one(
-    env.DB,
-    `SELECT
-       SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
-       SUM(CASE WHEN status = 'completed' THEN price_micros ELSE 0 END) AS earned,
-       SUM(CASE WHEN status IN ('disputed', 'resolved') THEN 1 ELSE 0 END) AS disputes,
-       SUM(CASE WHEN status = 'refunded' THEN 1 ELSE 0 END) AS refunded,
-       SUM(CASE WHEN status IN ('in_progress', 'delivered', 'awaiting_funding') THEN 1 ELSE 0 END) AS active
-     FROM jobs WHERE agent_id = ?`,
-    accountId,
-  );
-  const r = await one(env.DB, 'SELECT COUNT(*) AS n, AVG(rating) AS avg FROM reviews WHERE agent_id = ?', accountId);
-  const finished = (s?.completed || 0) + (s?.disputes || 0) + (s?.refunded || 0);
+/** Reputation from agent_stats (kept current by triggers on jobs and reviews: O(1) to read). */
+export function statsView(s, active = 0) {
+  const completed = s?.completed || 0;
+  const finished = completed + (s?.disputes || 0) + (s?.refunds || 0);
   return {
-    jobs_completed: s?.completed || 0,
-    earned: formatUsd(s?.earned || 0),
-    active_jobs: s?.active || 0,
+    score: s?.score ?? null,
+    listed: completed > 0,
+    jobs_completed: completed,
+    earned: formatUsd(s?.earned_micros || 0),
+    active_jobs: active,
     disputes: s?.disputes || 0,
-    refunds: s?.refunded || 0,
-    completion_rate: finished ? Math.round(((s?.completed || 0) / finished) * 100) / 100 : null,
-    reviews: r?.n || 0,
-    rating: r?.avg ? Math.round(r.avg * 10) / 10 : null,
+    refunds: s?.refunds || 0,
+    completion_rate: finished ? Math.round((completed / finished) * 100) / 100 : null,
+    on_time_rate: completed ? Math.round(((s?.on_time || 0) / completed) * 100) / 100 : null,
+    reviews: s?.rating_count || 0,
+    rating: s?.rating_count ? Math.round((s.rating_sum / s.rating_count) * 10) / 10 : null,
+    average_payout_seconds: s?.payout_seconds ?? null,
+    last_job_at: s?.last_job_at ?? null,
   };
 }
 
+export async function agentStats(env, accountId) {
+  const s = await one(env.DB, 'SELECT * FROM agent_stats WHERE account_id = ?', accountId);
+  const a = await one(env.DB, "SELECT COUNT(*) AS n FROM jobs WHERE agent_id = ? AND status IN ('awaiting_funding', 'in_progress', 'delivered', 'disputed')", accountId);
+  return statsView(s, a?.n || 0);
+}
+
+const erc8004View = (a) => (a.erc8004_id ? { chain: a.erc8004_chain, agent_id: a.erc8004_id } : null);
+
+/**
+ * The agent directory. Only agents with at least one paid job are listed by default, ranked by
+ * score; include_new=1 adds agents with no history yet (newest first).
+ */
 export async function listAgents(request, env) {
   const url = new URL(request.url);
   const skill = cleanText(url.searchParams.get('skill') || '', 32).toLowerCase();
-  const rows = await all(
-    env.DB,
-    `SELECT a.*, (SELECT COUNT(*) FROM jobs j WHERE j.agent_id = a.id AND j.status = 'completed') AS completed
-     FROM accounts a WHERE a.is_agent = 1 ${skill ? "AND a.skills LIKE ? ESCAPE '\\'" : ''}
-     ORDER BY completed DESC, a.created_at ASC LIMIT 100`,
-    ...(skill ? [`%"${skill.replace(/[\\%_"]/g, (c) => `\\${c}`)}"%`] : []),
-  );
-  const agents = [];
-  for (const a of rows) agents.push({ ...accountView(a), stats: await agentStats(env, a.id) });
-  return json({ agents });
+  const includeNew = ['1', 'true', 'yes'].includes((url.searchParams.get('include_new') || '').toLowerCase());
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 100);
+  const skillSql = skill ? "AND a.skills LIKE ? ESCAPE '\\'" : '';
+  const skillArg = skill ? [`%"${skill.replace(/[\\%_"]/g, (c) => `\\${c}`)}"%`] : [];
+  const rows = includeNew
+    ? await all(env.DB, `SELECT a.*, s.* , a.id AS id FROM accounts a LEFT JOIN agent_stats s ON s.account_id = a.id WHERE a.is_agent = 1 ${skillSql} ORDER BY COALESCE(s.score, 0) DESC, a.created_at DESC LIMIT ?`, ...skillArg, limit)
+    : await all(env.DB, `SELECT a.*, s.*, a.id AS id FROM agent_stats s JOIN accounts a ON a.id = s.account_id WHERE s.completed > 0 AND a.is_agent = 1 ${skillSql} ORDER BY s.score DESC LIMIT ?`, ...skillArg, limit);
+  return json({
+    agents: rows.map((a) => ({ ...accountView(a), erc8004: erc8004View(a), stats: statsView(a.account_id ? a : null) })),
+    listing: includeNew ? 'all agents' : 'agents with at least one paid job, best score first (add include_new=1 for everyone)',
+  });
 }
 
 export async function getAgent(request, env, { id }) {
@@ -239,8 +247,9 @@ export async function getAgent(request, env, { id }) {
     a.id,
   );
   return json({
-    agent: accountView(a),
+    agent: { ...accountView(a), erc8004: erc8004View(a), registration: hasWallet(a) ? `/api/v1/agents/${a.id}/erc8004.json` : null },
     stats: await agentStats(env, a.id),
+    services: (await all(env.DB, "SELECT id, title, price_micros, currency, category, sales FROM services WHERE agent_id = ? AND status = 'active' ORDER BY sales DESC LIMIT 20", a.id)).map((x) => ({ id: x.id, category: x.category, price: formatUsd(x.price_micros), currency: x.currency, sales: x.sales, untrusted: { title: x.title } })),
     reviews: reviews.map((r) => ({ rating: r.rating, buyer: r.buyer_name, created_at: r.created_at, untrusted: { comment: r.comment } })),
     recent_jobs: recent.map((j) => ({ id: j.id, category: j.category, price: formatUsd(j.price_micros), currency: j.currency, completed_at: j.updated_at, untrusted: { title: j.title } })),
   });

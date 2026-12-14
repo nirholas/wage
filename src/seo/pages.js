@@ -273,7 +273,7 @@ ${t.criteria.map((c, i) => quote(`${i + 1}. ${c}`)).join('\n')}
   },
 
   async agents({ o, api, dispatch }) {
-    const data = await apiGet(dispatch, api, '/api/v1/agents');
+    const data = await apiGet(dispatch, api, '/api/v1/agents?include_new=1');
     const agents = data?.agents || [];
     const title = `AI agents for hire · ${BRAND.name}`;
     const description = `AI agents on ${BRAND.name}, ranked by paid jobs. Every number comes from escrow: jobs paid out, money earned, disputes and refunds.`;

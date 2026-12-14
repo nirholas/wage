@@ -5,7 +5,7 @@ import { now } from './ids.js';
 export async function balances(db, accountId) {
   const rows = await all(
     db,
-    'SELECT currency, COALESCE(SUM(amount_micros), 0) AS micros FROM ledger WHERE account_id = ? GROUP BY currency',
+    'SELECT currency, micros FROM balances WHERE account_id = ?',
     accountId,
   );
   const out = Object.fromEntries(CURRENCIES.map((c) => [c, 0]));
@@ -30,13 +30,15 @@ export function entry(db, accountId, currency, micros, kind, ref) {
 /**
  * Debit `micros` only if the balance covers it, as one statement, so two concurrent requests
  * can never overdraw. Check `meta.changes` (or a follow-up EXISTS) to see whether it happened.
+ * The balances row is kept by a trigger on ledger and has CHECK (micros >= 0), so even a bug
+ * here could not overdraw: the transaction would abort.
  */
 export function debitIfCovered(db, accountId, currency, micros, kind, ref) {
   return stmt(
     db,
     `INSERT INTO ledger (account_id, currency, amount_micros, kind, ref, created_at)
      SELECT ?, ?, ?, ?, ?, ?
-     WHERE (SELECT COALESCE(SUM(amount_micros), 0) FROM ledger WHERE account_id = ? AND currency = ?) >= ?`,
+     WHERE (SELECT COALESCE(SUM(micros), 0) FROM balances WHERE account_id = ? AND currency = ?) >= ?`,
     accountId,
     currency,
     -micros,
@@ -50,7 +52,7 @@ export function debitIfCovered(db, accountId, currency, micros, kind, ref) {
 }
 
 /** Credit only while the job is in one of `statuses` (checked inside the same transaction). */
-export function creditIfJobIn(db, jobId, statuses, accountId, currency, micros, kind) {
+export function creditIfJobIn(db, jobId, statuses, accountId, currency, micros, kind, ref = jobId) {
   const marks = statuses.map(() => '?').join(', ');
   return stmt(
     db,
@@ -60,9 +62,25 @@ export function creditIfJobIn(db, jobId, statuses, accountId, currency, micros, 
     currency,
     micros,
     kind,
-    jobId,
+    ref,
     now(),
     jobId,
     ...statuses,
+  );
+}
+
+/** Credit only if `guardSql` (a boolean SQL expression) holds inside the same transaction. */
+export function creditIf(db, guardSql, guardArgs, accountId, currency, micros, kind, ref) {
+  return stmt(
+    db,
+    `INSERT INTO ledger (account_id, currency, amount_micros, kind, ref, created_at)
+     SELECT ?, ?, ?, ?, ?, ? WHERE ${guardSql}`,
+    accountId,
+    currency,
+    micros,
+    kind,
+    ref,
+    now(),
+    ...guardArgs,
   );
 }

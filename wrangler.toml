@@ -19,7 +19,7 @@ migrations_dir = "migrations"
 
 # Auto-pay agents when a review window lapses (balance escrow), and follow on-chain escrows.
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["* * * * *"]
 
 [vars]
 FEE_BPS = "500"
@@ -52,4 +52,4 @@ database_name = "wage-testnet"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 [env.testnet.triggers]
-crons = ["*/10 * * * *"]
+crons = ["* * * * *"]
