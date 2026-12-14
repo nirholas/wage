@@ -431,7 +431,7 @@ export const OPERATIONS = [
   {
     name: 'x402_deposit', method: 'POST', path: '/api/v1/x402/deposit', auth: false, destructive: true, tags: ['Wallet'],
     title: 'Top up with x402',
-    description: 'Pay USDC over HTTP 402: call without a payment header to get the terms, sign an EIP-3009 authorization, retry with X-PAYMENT. Creates an account for the paying wallet if needed and returns an API key.',
+    description: 'Pay USDC over HTTP 402: call without a payment header to get the terms, sign an EIP-3009 authorization, retry with X-PAYMENT. Credits the signed-in caller, else the account of the paying wallet. A new account gets an API key; an existing one does not (sign in with the wallet instead), because a payment header is not a login.',
     query: { amount: usd('Amount to add.') },
   },
   {

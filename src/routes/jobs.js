@@ -572,7 +572,9 @@ export function escrowActions(env, row, viewer, items = []) {
   if ((st === 'Funded' || st === 'Submitted') && !disputed && isAgent) add('withdraw', [byId('withdraw', 'Back out and refund the buyer what is left')]);
   if (st === 'Funded' && !disputed && isBuyer && row.deliver_by && t > row.deliver_by) add('reclaim', [byId('claimRefund', 'Take the money back: the agent missed the deadline')]);
   const reviewEnds = row.chain_delivered_at ? row.chain_delivered_at + reviewWindowOf(row) : null;
-  if (!disputed && (isBuyer || isAgent) && (st === 'Funded' || (st === 'Submitted' && reviewEnds && t < reviewEnds))) {
+  // A funded job past its deadline is the buyer's to reclaim; the contract refuses disputes then.
+  const fundedOpen = st === 'Funded' && (!row.deliver_by || t < row.deliver_by);
+  if (!disputed && (isBuyer || isAgent) && (fundedOpen || (st === 'Submitted' && reviewEnds && t < reviewEnds))) {
     add('dispute', [tx(chain, esc, calldata.dispute(jid, b32(`wage:${row.id}:dispute`)), 'Freeze the escrow for the arbiter')], 'Also POST /dispute with your reason so the arbiter sees it.');
   }
   if (st === 'Submitted' && !disputed && reviewEnds && t >= reviewEnds) add('claim', [byId('claim', 'Pay the agent: the review window is over')]);
