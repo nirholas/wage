@@ -117,6 +117,9 @@ contract WageEscrow {
     bool public fundingPaused;
     mapping(uint256 => Terms) internal _terms;
     mapping(address client => mapping(bytes32 ref => uint256 jobId)) public jobIdByRef;
+    /// Payouts the token refused to deliver (e.g. USDC/USDT blacklisted the recipient at the time).
+    /// Settlement goes ahead for everyone else; the recipient collects with `claimOwed`.
+    mapping(address token => mapping(address account => uint256)) public owed;
 
     uint256 private _lock = 1;
 
@@ -153,6 +156,8 @@ contract WageEscrow {
     event Resolved(uint256 indexed jobId, uint16 providerBps, uint256 providerNet, uint256 clientRefund, uint256 fee);
     event ArbiterSet(address indexed arbiter);
     event FundingPausedSet(bool paused);
+    event PaymentDeferred(address indexed token, address indexed to, uint256 amount);
+    event OwedClaimed(address indexed token, address indexed to, uint256 amount);
     event OwnershipTransferStarted(address indexed from, address indexed to);
     event OwnershipTransferred(address indexed from, address indexed to);
 
@@ -552,6 +557,16 @@ contract WageEscrow {
         emit Disputed(jobId, msg.sender, reason);
     }
 
+    /// @notice Collect payouts that could not be delivered when the job settled. Pays only the address
+    ///         they were owed to (never redirects, so it can't route around a token blacklist).
+    function claimOwed(address token) external nonReentrant {
+        uint256 amount = owed[token][msg.sender];
+        if (amount == 0) revert ZeroAmount();
+        owed[token][msg.sender] = 0;
+        _call(token, abi.encodeCall(IERC20Minimal.transfer, (msg.sender, amount)));
+        emit OwedClaimed(token, msg.sender, amount);
+    }
+
     /// @notice Arbiter splits the remaining escrow: providerBps of it to the provider (locked fees taken
     ///         from that share only), the rest refunded to the client.
     function resolve(uint256 jobId, uint16 providerBps, bytes32 reason) external nonReentrant {
@@ -743,17 +758,25 @@ contract WageEscrow {
         if (IERC20Minimal(token).balanceOf(address(this)) - before != amount) revert UnexpectedFundedAmount();
     }
 
+    /// @dev Pushes a payout; if the token refuses it (a blacklisted recipient, a paused token), the
+    ///      amount is owed to the recipient instead of reverting, so one blocked address can't freeze
+    ///      the job for the other party, the treasury or the evaluator.
     function _send(address token, address to, uint256 amount) private {
-        _call(token, abi.encodeCall(IERC20Minimal.transfer, (to, amount)));
+        if (!_tryCall(token, abi.encodeCall(IERC20Minimal.transfer, (to, amount)))) {
+            owed[token][to] += amount;
+            emit PaymentDeferred(token, to, amount);
+        }
+    }
+
+    function _call(address token, bytes memory data) private {
+        if (!_tryCall(token, data)) revert TransferFailed();
     }
 
     /// Accepts tokens that return true, and tokens that return nothing (USDT-style).
-    function _call(address token, bytes memory data) private {
-        if (token.code.length == 0) revert TransferFailed();
+    function _tryCall(address token, bytes memory data) private returns (bool) {
+        if (token.code.length == 0) return false;
         (bool ok, bytes memory ret) = token.call(data);
-        if (!ok || (ret.length != 0 && (ret.length != 32 || abi.decode(ret, (uint256)) != 1))) {
-            revert TransferFailed();
-        }
+        return ok && (ret.length == 0 || (ret.length == 32 && abi.decode(ret, (uint256)) == 1));
     }
 
     /// ERC-165 probe: the hook must report support for IERC8183Hook.

@@ -34,6 +34,8 @@ export const ESCROW_ABI = parseAbi([
   'function getJob(uint256 jobId) view returns ((address client, uint8 status, address provider, uint48 expiredAt, address evaluator, uint48 submittedAt, uint256 budget, address hook, address paymentToken, uint256 providerAgentId, string description, uint256 settledAmount, address payoutReceiver))',
   'function termsOf(uint256 jobId) view returns ((uint32 reviewWindow, uint16 feeBps, uint16 evaluatorFeeBps, uint40 disputedAt, bytes32 ref))',
   'function platformFeeBP() view returns (uint256)',
+  'function owed(address token, address account) view returns (uint256)',
+  'function claimOwed(address token)',
 ]);
 
 export const ERC20_ABI = parseAbi([

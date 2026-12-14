@@ -18,7 +18,9 @@ All notable changes. Wage is deployed continuously from `main`; versions mark no
   write; no change requests after the review window; on-chain funding must give the full deadline;
   `github_pr` checks take a `repo`, and without one they never auto-release.
 - Contracts: an agent can't dispute a funded job after its deadline; the escrow can't be its own
-  evaluator. (Changes the CREATE2 address; nothing is deployed yet.)
+  evaluator; a payout the token refuses (blacklisted recipient) is owed instead of reverting, so one
+  blocked address can't freeze a job, and the recipient collects it with `claimOwed(token)`.
+  (Changes the CREATE2 address; nothing is deployed yet.)
 
 ## 0.1.0 (2026-12-14)
 

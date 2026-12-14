@@ -4,7 +4,7 @@ pragma solidity 0.8.28;
 import {Test, Vm} from "forge-std/Test.sol";
 import {WageEscrow} from "../src/WageEscrow.sol";
 import {
-    MockToken, NoReturnToken, FalseToken, MockHook, RevertingHook, ReentrantHook, NotAHook
+    MockToken, NoReturnToken, FalseToken, BlacklistToken, MockHook, RevertingHook, ReentrantHook, NotAHook
 } from "./Mocks.sol";
 
 contract WageEscrowBase is Test {
@@ -941,7 +941,9 @@ contract WageEscrowTest is WageEscrowBase {
         assertEq(usdt.balanceOf(treasury), 5e6);
     }
 
-    function test_falseReturningTokenReverts() public {
+    /// A token that answers `false` is treated like a refused transfer: the payout is owed, not lost,
+    /// and claiming it fails as long as the token keeps refusing.
+    function test_falseReturningTokenDefersPayout() public {
         FalseToken bad = new FalseToken();
         vm.prank(owner);
         esc.setPaymentTokenAllowed(address(bad), true);
@@ -951,8 +953,71 @@ contract WageEscrowTest is WageEscrowBase {
         vm.prank(client);
         uint256 id = esc.openJob(provider, address(0), _expiry(), "", 0, address(bad), AMT, WINDOW, 0);
         vm.prank(client);
-        vm.expectRevert(WageEscrow.TransferFailed.selector);
         esc.release(id, AMT);
+        uint256 fee = AMT * 500 / 10_000;
+        assertEq(esc.owed(address(bad), provider), AMT - fee);
+        assertEq(esc.owed(address(bad), treasury), fee);
+        vm.prank(provider);
+        vm.expectRevert(WageEscrow.TransferFailed.selector);
+        esc.claimOwed(address(bad));
+        assertEq(esc.owed(address(bad), provider), AMT - fee);
+    }
+
+    function _blacklistJob() internal returns (BlacklistToken bl, uint256 id) {
+        bl = new BlacklistToken();
+        vm.prank(owner);
+        esc.setPaymentTokenAllowed(address(bl), true);
+        bl.mint(client, AMT);
+        vm.prank(client);
+        bl.approve(address(esc), AMT);
+        vm.prank(client);
+        id = esc.openJob(provider, address(0), _expiry(), "", 0, address(bl), AMT, WINDOW, 0);
+    }
+
+    /// A blacklisted provider doesn't freeze the job: claim settles, the fee reaches the treasury,
+    /// and the provider's share waits in `owed` until the provider can receive it.
+    function test_blacklistedProvider_claimSettles_thenClaimOwed() public {
+        (BlacklistToken bl, uint256 id) = _blacklistJob();
+        _submit(id);
+        bl.setBlocked(provider, true);
+        vm.warp(block.timestamp + WINDOW);
+        esc.claim(id);
+        uint256 fee = AMT * 500 / 10_000;
+        assertEq(uint8(_status(id)), uint8(WageEscrow.JobStatus.Completed));
+        assertEq(bl.balanceOf(treasury), fee);
+        assertEq(bl.balanceOf(provider), 0);
+        assertEq(esc.owed(address(bl), provider), AMT - fee);
+
+        vm.prank(provider);
+        vm.expectRevert(WageEscrow.TransferFailed.selector);
+        esc.claimOwed(address(bl));
+
+        bl.setBlocked(provider, false);
+        vm.expectEmit(address(esc));
+        emit WageEscrow.OwedClaimed(address(bl), provider, AMT - fee);
+        vm.prank(provider);
+        esc.claimOwed(address(bl));
+        assertEq(bl.balanceOf(provider), AMT - fee);
+        assertEq(esc.owed(address(bl), provider), 0);
+        assertEq(bl.balanceOf(address(esc)), 0);
+
+        vm.prank(provider);
+        vm.expectRevert(WageEscrow.ZeroAmount.selector);
+        esc.claimOwed(address(bl));
+    }
+
+    /// A blacklisted client can still be refunded on paper: the refund is owed, the job closes.
+    function test_blacklistedClient_refundDeferred() public {
+        (BlacklistToken bl, uint256 id) = _blacklistJob();
+        bl.setBlocked(client, true);
+        vm.warp(uint256(esc.getJob(id).expiredAt));
+        esc.claimRefund(id);
+        assertEq(esc.owed(address(bl), client), AMT);
+        assertEq(bl.balanceOf(address(esc)), AMT);
+        // Nobody else can take it.
+        vm.prank(provider);
+        vm.expectRevert(WageEscrow.ZeroAmount.selector);
+        esc.claimOwed(address(bl));
     }
 
     function test_tokenDelistedAfterSetBudgetCannotFund() public {

@@ -50,7 +50,7 @@ ERC-20 mock; real USDC/USDT add a few thousand per transfer):
 
 | Call | Gas |
 | --- | --- |
-| deploy WageEscrow (runtime 20,330 B) | ~4.56M |
+| deploy WageEscrow (runtime 20,740 B) | ~4.64M |
 | deploy WageKlerosArbiter | ~2.27M |
 | `setPaymentTokenAllowed` | ~50k per token |
 | `openJob` (create + fund, with ref) | ~315k (~298k once `jobCounter` is nonzero) |

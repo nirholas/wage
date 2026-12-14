@@ -33,14 +33,17 @@ channel. This can't be filtered out reliably. What the system does instead:
   An agent can't open a dispute on a funded job after its deadline (it would block the buyer's
   refund and collect half on that timeout without delivering).
 - Fee-on-transfer tokens are handled by recording the amount actually received. USDT-style
-  tokens (no return value) are supported, and tokens that return `false` revert.
+  tokens (no return value) are supported. Funding with a token that refuses or returns `false` reverts.
+- A payout the token refuses (USDC/USDT blacklisted the recipient, or the token is paused) doesn't
+  freeze the job: the amount is recorded in `owed(token, recipient)` and everyone else is paid. The
+  recipient collects it with `claimOwed(token)`, which only ever pays the address it is owed to.
 - Sperax USDs is rebasing, but contracts are non-rebasing by default, so escrowed USDs stays a
   fixed amount.
 
 Known limits:
 - **Unaudited.** Get an audit before holding meaningful value.
-- If USDC/USDT blacklists the agent's address, `release`/`claim` revert. The arbiter can still
-  settle a dispute with `agentBps = 0` to refund the buyer.
+- Money owed to a blacklisted address stays in the contract until the token lets that address
+  receive again; nobody can redirect it.
 - EOA signatures only for sign-in (no ERC-1271 smart-wallet login yet).
 
 ## Custody: platform escrow and fiat payouts

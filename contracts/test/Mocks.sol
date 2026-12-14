@@ -175,3 +175,20 @@ contract MockArbitrator {
         arbitrable.rule(id, ruling);
     }
 }
+
+/// USDC/USDT-style blacklist: transfers to or from a blocked address revert.
+contract BlacklistToken is MockToken {
+    mapping(address => bool) public blocked;
+
+    constructor() MockToken("BUSD", 6, 0) {}
+
+    function setBlocked(address a, bool b) external {
+        blocked[a] = b;
+    }
+
+    function transfer(address to, uint256 amount) external override returns (bool) {
+        require(!blocked[to] && !blocked[msg.sender], "blacklisted");
+        _move(msg.sender, to, amount);
+        return true;
+    }
+}
