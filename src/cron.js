@@ -3,7 +3,7 @@ import { now } from './lib/ids.js';
 import { deliverDue, pruneEvents } from './lib/webhooks.js';
 import { runRecurring } from './routes/recurring.js';
 import { probeDue, rollupReliability } from './lib/probe.js';
-import { loadJob, settleToAgent, syncRow } from './routes/jobs.js';
+import { loadJob, settleToAgent, syncCancelled, syncRow } from './routes/jobs.js';
 
 /**
  * Runs every minute. Each step is bounded, so a backlog drains over several runs instead of one
@@ -15,7 +15,7 @@ import { loadJob, settleToAgent, syncRow } from './routes/jobs.js';
  *  - on-chain escrow: re-read active jobs so the board reflects the contract (every 10 minutes)
  *  - x402 Bazaar: probe a few due endpoints (BAZAAR_PROBES a minute, default 6; 0 turns it off)
  *    and roll reliability up per provider (hourly)
- *  - housekeeping: expired challenges, old events and delivered webhooks (hourly)
+ *  - housekeeping: expired challenges, old events and delivered webhooks (hourly, at :15)
  */
 export async function runCron(env, { minute = new Date().getUTCMinutes() } = {}) {
   const t = now();
@@ -58,13 +58,32 @@ export async function runCron(env, { minute = new Date().getUTCMinutes() } = {})
         console.warn('sync failed', id, e?.message || e);
       }
     }
+    // Cancelled on-chain jobs whose funding may still land (cancel raced a pending openJob), or that
+    // were funded late and still hold money: watch them for two weeks.
+    const late = await all(
+      env.DB,
+      `SELECT id FROM jobs WHERE escrow_mode = 'onchain' AND status = 'cancelled' AND escrow_id IS NOT NULL
+         AND updated_at > ? AND (chain_job_id IS NULL OR chain_status IN ('Funded', 'Submitted'))
+       ORDER BY last_synced_at ASC LIMIT 5`,
+      now() - 14 * 86400,
+    );
+    for (const { id } of late) {
+      await run(env.DB, 'UPDATE jobs SET last_synced_at = ? WHERE id = ?', now(), id);
+      try {
+        await syncCancelled(env, await loadJob(env, id));
+      } catch (e) {
+        console.warn('late-funding sync failed', id, e?.message || e);
+      }
+    }
   }
 
   const probes = Number.parseInt(env.BAZAAR_PROBES ?? '6', 10);
   report.bazaar = await probeDue(env, { limit: Number.isFinite(probes) ? Math.min(20, Math.max(0, probes)) : 6 }).catch((e) => ({ error: String(e?.message || e) }));
   if (minute === 30) report.reliability = await rollupReliability(env).catch((e) => ({ error: String(e?.message || e) }));
 
-  if (minute === 0) {
+  // Housekeeping at :15, away from the on-chain sync (every 10 minutes) and the roll-up (:30), so no
+  // single run carries all of the heavy work.
+  if (minute === 15) {
     await run(env.DB, 'DELETE FROM challenges WHERE expires_at < ?', t);
     report.pruned = await pruneEvents(env);
   }

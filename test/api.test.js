@@ -374,6 +374,24 @@ describe('on-chain escrow (ERC-8183 v2)', () => {
     return { env, buyer, agent, setChain, funded };
   }
 
+  it('watches a cancelled job whose funding landed late, and offers only refunds', async () => {
+    const { env, buyer, agent, setChain, funded } = await onchainSetup();
+    const { id } = await postAndHire(env, buyer, agent, { ...JOB, escrow_mode: 'onchain', chain: 'base-sepolia' });
+    // The openJob tx is still pending when the buyer cancels: the chain shows nothing yet.
+    assert.equal((await call(env, 'POST', `/api/v1/jobs/${id}/cancel`, { key: buyer.key })).status, 200);
+    setChain(funded());
+    await runCron(env, { minute: 10 });
+    const row = env.DB.raw.prepare('SELECT status, chain_job_id, chain_status FROM jobs WHERE id = ?').get(id);
+    assert.deepEqual({ ...row }, { status: 'cancelled', chain_job_id: '7', chain_status: 'Funded' });
+    assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM job_events WHERE job_id = ? AND type = 'funded_after_cancel'").get(id).n, 1);
+    const forAgent = await call(env, 'GET', `/api/v1/jobs/${id}/escrow`, { key: agent.key });
+    assert.deepEqual(forAgent.data.escrow_actions.map((a) => a.action), ['withdraw']);
+    const forBuyer = await call(env, 'GET', `/api/v1/jobs/${id}/escrow`, { key: buyer.key });
+    assert.deepEqual(forBuyer.data.escrow_actions.map((a) => a.action), []); // reclaim only after the deadline
+    await runCron(env, { minute: 20 });
+    assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM job_events WHERE job_id = ? AND type = 'funded_after_cancel'").get(id).n, 1);
+  });
+
   it('hands the buyer approve + openJob calldata, then follows the contract', async () => {
     const { env, buyer, agent, setChain, funded } = await onchainSetup();
     const job = { ...JOB, escrow_mode: 'onchain', chain: 'base-sepolia' };

@@ -104,6 +104,8 @@ export async function readEscrowJob(env, chain, { client: buyer, ref, jobId }) {
     c.readContract({ address, abi: ESCROW_ABI, functionName: 'getJob', args: [id] }),
     c.readContract({ address, abi: ESCROW_ABI, functionName: 'termsOf', args: [id] }),
   ]);
+  // getJob on an id that doesn't exist (e.g. a reorged openJob) returns a zeroed struct, not a revert.
+  if (/^0x0{40}$/i.test(String(j.client))) return null;
   return {
     jobId: id.toString(),
     status: CHAIN_STATUS[Number(j.status)] || 'Open',

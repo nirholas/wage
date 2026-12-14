@@ -531,6 +531,16 @@ export function escrowActions(env, row, viewer, items = []) {
   const actions = [];
   const add = (name, txs, note) => actions.push({ action: name, transactions: txs, note, then: `POST /api/v1/jobs/${row.id}/sync` });
 
+  // Cancelled, but the buyer's funding transaction landed afterwards (see syncCancelled): the only
+  // moves are giving the money back.
+  if (row.status === 'cancelled') {
+    if (!jid || (st !== 'Funded' && st !== 'Submitted')) return [];
+    const byId = (fn, desc) => tx(chain, esc, calldata.byId(fn, jid), desc);
+    if (isAgent) add('withdraw', [byId('withdraw', 'Refund the buyer: this job was cancelled before the escrow was funded')]);
+    if (isBuyer && st === 'Funded' && row.deliver_by && t > row.deliver_by) add('reclaim', [byId('claimRefund', 'Take back the escrow of this cancelled job')]);
+    return actions;
+  }
+
   if (row.status === 'awaiting_funding' && isBuyer) {
     const amount = microsToUnits(row.price_micros, token.decimals);
     add(
@@ -595,6 +605,23 @@ function validateFunding(row, cj) {
   // agent could deliver.
   if (Number(cj.expiredAt) < row.updated_at + row.deliver_hours * 3600) problems.push('deadline is earlier than the job allows');
   return problems;
+}
+
+/**
+ * A buyer can cancel while its openJob transaction is still pending; if it lands, the money sits in
+ * an escrow nobody is watching. For cancelled on-chain jobs, record a late funding (chain id, status,
+ * deadline) without reopening the job, so escrowActions can offer withdraw / claimRefund.
+ */
+export async function syncCancelled(env, row) {
+  if (row.status !== 'cancelled' || row.escrow_mode !== 'onchain' || !row.escrow_id) return row;
+  const cj = await readEscrowJob(env, row.chain, { client: row.buyer_address, ref: row.escrow_id, jobId: row.chain_job_id });
+  if (!cj) return row;
+  const first = !row.chain_job_id;
+  await env.DB.batch([
+    stmt(env.DB, 'UPDATE jobs SET chain_job_id = ?, chain_status = ?, deliver_by = COALESCE(deliver_by, ?) WHERE id = ?', cj.jobId, cj.status, cj.expiredAt, row.id),
+    ...(first ? [event(env, row.id, null, 'funded_after_cancel', { chain_job_id: cj.jobId, chain_status: cj.status })] : []),
+  ]);
+  return loadJob(env, row.id);
 }
 
 /** Reads the escrow contract and moves the job to match it. Returns the fresh row. */

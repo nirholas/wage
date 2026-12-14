@@ -86,19 +86,14 @@ Ranked by impact / effort.
    blacklist an address. Payouts push tokens to provider/client/evaluator; if one is blacklisted,
    claim/complete/release/resolve revert, and after the review window nothing can move the money.
    Fix: pull payments (credit, then `withdraw`) or an arbiter-directed redirect for failed transfers.
-2. **Cancel while the funding tx is in flight** (server, medium). A buyer cancels an
-   `awaiting_funding` job, then the `openJob` tx lands: syncRow skips cancelled jobs, so the funds
-   are only recoverable by calling `claimRefund` by hand after `expiredAt`. Fix: keep syncing
-   cancelled jobs that have an `escrow_id` for ~14 days and surface reclaim/withdraw actions.
-3. **Chain reads at latest block** (`src/lib/chain.js`): a reorged `openJob` can leave a job
-   `in_progress` without escrow; `getJob` on a missing id returns a zero struct. Read at a
-   confirmation depth and treat a zero client as "not found".
-4. **Cron time budget**: minute 0 runs on-chain sync (≤25 RPC reads, 10 s timeout + retry),
-   settlements, webhooks, probes and pruning sequentially. Split heavy work across minutes or
-   bound total wall time.
-5. Run-it pass on `wrangler dev` + `scripts/smoke.mjs` (blocked this run: load average 40–70 on the
+2. **Chain reads at latest block** (`src/lib/chain.js`): a reorged `openJob` can leave a job
+   `in_progress` without escrow. Reading at a confirmation depth (`blockTag: 'safe'`) needs checking
+   per chain (BSC). (The zero-struct half is fixed: `getJob` on a missing id now reads as "not found".)
+3. **Cron time budget**: each run still does settlements, webhooks and probes; minutes divisible
+   by 10 add up to 30 RPC reads (10 s timeout + retry). Housekeeping moved to :15 this run. If runs
+   approach the Workers cron CPU/wall limit, bound total wall time per run.
+4. Run-it pass on `wrangler dev` + `scripts/smoke.mjs` (blocked this run: load average 40–70 on the
    shared machine made wrangler time out).
-6. Confirm dialog before one-click "Approve" in the web app (clickjacking is now blocked by headers).
 
 ## Ideas for other repos
 - `scripts/check.mjs`: zero-dependency syntax/JSON/CSP/`.only` check for no-build JS repos.

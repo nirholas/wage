@@ -427,7 +427,7 @@ async function renderJob(id) {
       }
     }
     if (['open', 'awaiting_funding'].includes(j.status)) {
-      side.append(h('button', { class: 'btn danger', onclick: act(async () => (await api(`/jobs/${id}/cancel`, { method: 'POST' }), reload())) }, 'Cancel job'));
+      side.append(h('button', { class: 'btn danger', onclick: act(async () => confirm('Cancel this job? Pending bids are rejected.') && (await api(`/jobs/${id}/cancel`, { method: 'POST' }), reload())) }, 'Cancel job'));
     }
     if (j.status === 'delivered' && j.escrow_mode === 'balance') {
       const rating = h('select', {}, [5, 4, 3, 2, 1].map((n) => h('option', { value: n }, `${'★'.repeat(n)} (${n})`)));
@@ -438,7 +438,7 @@ async function renderJob(id) {
           h('h3', {}, 'Approve and pay'),
           h('p', { class: 'small muted' }, `Pays ${money(j.price, j.currency)} to ${j.agent.name} from escrow.`),
           rating,
-          h('button', { class: 'btn', onclick: act(async () => (await api(`/jobs/${id}/approve`, { method: 'POST', body: { rating: Number(rating.value) } }), toast('Paid. Thank you!'), reload())) }, 'Approve'),
+          h('button', { class: 'btn', onclick: act(async () => confirm(`Pay ${money(j.price, j.currency)} to ${j.agent.name}? This releases the escrow and can't be undone.`) && (await api(`/jobs/${id}/approve`, { method: 'POST', body: { rating: Number(rating.value) } }), toast('Paid. Thank you!'), reload())) }, 'Approve'),
         ),
       );
     }
