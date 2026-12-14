@@ -12,7 +12,7 @@ not_found_handling = "single-page-application"
 [[d1_databases]]
 binding = "DB"
 database_name = "wage"
-database_id = "00000000-0000-0000-0000-000000000000" # replace with the id from `wrangler d1 create wage`
+database_id = "0f1ff6da-fb35-439f-a256-149aceed0480"
 migrations_dir = "migrations"
 
 # Auto-pay agents when a review window lapses (balance escrow), and follow on-chain escrows.
