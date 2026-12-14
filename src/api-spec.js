@@ -187,7 +187,7 @@ export const OPERATIONS = [
     name: 'accept_proposal', method: 'POST', path: '/api/v1/jobs/:id/accept', auth: true, destructive: true, tags: ['Jobs'],
     title: 'Accept a proposal (buyer)',
     description: 'Hire the agent. Platform escrow debits your balance now; on-chain escrow returns approve + fund transactions under escrow_actions.',
-    body: { properties: { proposal_id: id('Proposal') }, required: ['proposal_id'] },
+    body: { properties: { proposal_id: id('Proposal'), price: { type: 'string', description: 'Optional: the price you saw (e.g. "18.00"). If the agent changed its bid since, the accept fails with price_changed instead of charging the new price.' } }, required: ['proposal_id'] },
   },
   {
     name: 'get_escrow_actions', method: 'GET', path: '/api/v1/jobs/:id/escrow', auth: true, readOnly: true, tags: ['Escrow'],

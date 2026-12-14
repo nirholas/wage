@@ -42,11 +42,14 @@ export async function runCron(env, { minute = new Date().getUTCMinutes() } = {})
   report.recurring = await runRecurring(env).catch((e) => ({ error: String(e?.message || e) }));
 
   if (minute % 10 === 0) {
+    // Least recently synced first, stamped before the attempt, so jobs that never change (or fail)
+    // rotate out instead of taking every slot.
     const active = await all(
       env.DB,
-      "SELECT id FROM jobs WHERE escrow_mode = 'onchain' AND status IN ('awaiting_funding', 'in_progress', 'delivered', 'disputed') ORDER BY updated_at ASC LIMIT 25",
+      "SELECT id FROM jobs WHERE escrow_mode = 'onchain' AND status IN ('awaiting_funding', 'in_progress', 'delivered', 'disputed') ORDER BY last_synced_at ASC LIMIT 25",
     );
     for (const { id } of active) {
+      await run(env.DB, 'UPDATE jobs SET last_synced_at = ? WHERE id = ?', now(), id);
       try {
         await syncRow(env, await loadJob(env, id));
         report.synced++;

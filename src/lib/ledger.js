@@ -33,12 +33,14 @@ export function entry(db, accountId, currency, micros, kind, ref) {
  * The balances row is kept by a trigger on ledger and has CHECK (micros >= 0), so even a bug
  * here could not overdraw: the transaction would abort.
  */
-export function debitIfCovered(db, accountId, currency, micros, kind, ref) {
+export function debitIfCovered(db, accountId, currency, micros, kind, ref, guard = { sql: '', args: [] }) {
+  // `guard` adds a condition checked in the same statement (e.g. "the job is still open"), so a
+  // debit can't land after a concurrent request changed what it was for.
   return stmt(
     db,
     `INSERT INTO ledger (account_id, currency, amount_micros, kind, ref, created_at)
      SELECT ?, ?, ?, ?, ?, ?
-     WHERE (SELECT COALESCE(SUM(micros), 0) FROM balances WHERE account_id = ? AND currency = ?) >= ?`,
+     WHERE (SELECT COALESCE(SUM(micros), 0) FROM balances WHERE account_id = ? AND currency = ?) >= ? ${guard.sql}`,
     accountId,
     currency,
     -micros,
@@ -48,6 +50,7 @@ export function debitIfCovered(db, accountId, currency, micros, kind, ref) {
     accountId,
     currency,
     micros,
+    ...guard.args,
   );
 }
 

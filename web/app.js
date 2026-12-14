@@ -415,7 +415,7 @@ async function renderJob(id) {
                 ? h('button', {
                     class: 'btn small',
                     onclick: act(async () => {
-                      const r = await api(`/jobs/${id}/accept`, { method: 'POST', body: { proposal_id: p.id } });
+                      const r = await api(`/jobs/${id}/accept`, { method: 'POST', body: { proposal_id: p.id, price: p.price } });
                       toast(r.job.status === 'awaiting_funding' ? 'Accepted. Now fund the escrow from your wallet.' : 'Accepted. Funds are held in escrow.');
                       reload();
                     }),

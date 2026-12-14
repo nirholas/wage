@@ -427,7 +427,12 @@ export async function hire(env, row, buyer, p) {
     const fee = settings(env).feeBps;
     try {
       await env.DB.batch([
-        debitIfCovered(env.DB, buyer.id, row.currency, p.price_micros, 'escrow_hold', row.id),
+        // Guarded: a cancel, another accept, or the agent editing its price between our read and
+        // this batch must not leave a hold on a job that never starts.
+        debitIfCovered(env.DB, buyer.id, row.currency, p.price_micros, 'escrow_hold', row.id, {
+          sql: "AND EXISTS (SELECT 1 FROM jobs WHERE id = ? AND status = 'open' AND accepted_proposal_id IS NULL) AND EXISTS (SELECT 1 FROM proposals WHERE id = ? AND status = 'pending' AND price_micros = ?)",
+          args: [row.id, p.id, p.price_micros],
+        }),
         ...acceptStmts(
           "status = 'in_progress', fee_bps = ?, deliver_by = ?",
           [fee, t + row.deliver_hours * 3600],
@@ -446,6 +451,9 @@ export async function hire(env, row, buyer, p) {
     }
     const after = await loadJob(env, row.id);
     if (after.status !== 'in_progress') {
+      if (after.status !== 'open') throw conflict(`This job is ${after.status}.`);
+      const still = await one(env.DB, "SELECT price_micros FROM proposals WHERE id = ? AND status = 'pending'", p.id);
+      if (!still || still.price_micros !== p.price_micros) throw new HttpError(409, 'price_changed', 'The proposal changed while you were accepting it. Reload and check the price.');
       throw new HttpError(402, 'insufficient_balance', `Your ${row.currency} balance does not cover $${formatUsd(p.price_micros)}. Deposit first (GET /api/v1/wallet), pay with x402, or use on-chain escrow.`);
     }
     return after;
@@ -477,6 +485,10 @@ export async function accept(request, env, { id }) {
   if (typeof body.proposal_id !== 'string') throw bad('proposal_id is required.');
   const p = await one(env.DB, "SELECT * FROM proposals WHERE id = ? AND job_id = ? AND status = 'pending'", body.proposal_id, id);
   if (!p) throw notFound('No pending proposal with that id on this job.');
+  // The buyer can echo the price it saw; an agent raising its bid in the meantime then fails loudly.
+  if (body.price != null && parseUsd(body.price, 'price') !== p.price_micros) {
+    throw new HttpError(409, 'price_changed', `The agent changed this proposal's price to $${formatUsd(p.price_micros)}. Accept again if that is fine.`);
+  }
   const after = await hire(env, row, acct, p);
   const items = await loadItems(env, id);
   return json({ job: jobView(after, env, items), escrow_actions: escrowActions(env, after, acct, items) });
@@ -563,6 +575,10 @@ function validateFunding(row, cj) {
   if (!isAddressEqual(cj.token, token.address)) problems.push(`token is not ${row.currency} on ${row.chain}`);
   if (BigInt(cj.budget) < microsToUnits(row.price_micros, token.decimals)) problems.push('amount is less than the agreed price');
   if (Number(cj.reviewWindow) !== reviewWindowOf(row)) problems.push('review window differs from the job');
+  // escrow_actions sets expiredAt to (when it was built) + deliver_hours + 10 min, and it can only be
+  // built after the accept (updated_at). Anything earlier would let the buyer reclaim before the
+  // agent could deliver.
+  if (Number(cj.expiredAt) < row.updated_at + row.deliver_hours * 3600) problems.push('deadline is earlier than the job allows');
   return problems;
 }
 
@@ -749,7 +765,9 @@ async function checkAndMaybeRelease(env, row, deliveryId, delivery) {
   const { results, passed } = await runChecks(env, checks, delivery);
   await run(env.DB, 'UPDATE deliveries SET check_results = ?, checks_passed = ? WHERE id = ?', JSON.stringify(results), passed == null ? null : passed ? 1 : 0, deliveryId);
   const released = [];
-  if (row.auto_release && row.escrow_mode === 'balance') {
+  // A github_pr check without a repo accepts any PR on GitHub, so it can't release money by itself.
+  const unbound = checks.some((c) => c.type === 'github_pr' && !c.repo);
+  if (row.auto_release && row.escrow_mode === 'balance' && !unbound) {
     const items = await loadItems(env, row.id);
     if (items.length) {
       for (const idx of itemsPassing(results, items.length)) {
@@ -849,6 +867,7 @@ export async function approve(request, env, { id }) {
     return onchainOnly(env, row, acct, 'release', 'Send the release transaction from your wallet, then POST /sync. The contract pays the agent.', await loadItems(env, id));
   }
   if (row.status !== 'delivered') throw conflict(`Only delivered work can be approved (job is ${row.status}).`);
+  if (body.rating != null) ratingOf(body); // reject a bad rating before paying, not after
   await settleToAgent(env, row, acct.id, 'approved');
   if (body.rating != null) await saveReview(env, row, body);
   return json({ job: await fullView(env, id) });
@@ -860,6 +879,9 @@ export async function requestChanges(request, env, { id }) {
   if (row.buyer_id !== acct.id) throw forbidden('Only the buyer can request changes.');
   if (row.status !== 'delivered') throw conflict(`Changes can only be requested on delivered work (job is ${row.status}).`);
   if (row.revision_count >= LIMITS.maxRevisions) throw conflict(`This job has used all ${LIMITS.maxRevisions} revisions. Approve it or open a dispute.`);
+  if (row.delivered_at && now() >= row.delivered_at + row.review_hours * 3600) {
+    throw conflict('The review window is over: the agent is due to be paid. Changes can no longer be requested.');
+  }
   const body = await readJson(request);
   const note = cleanText(body.note, 4000);
   if (note.length < 10) throw bad('note is required: say which criteria are not met.');
@@ -947,13 +969,19 @@ export async function reclaim(request, env, { id }) {
   return json({ job: await fullView(env, id) });
 }
 
-async function saveReview(env, row, body) {
+function ratingOf(body) {
   const rating = Number(body.rating);
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw bad('rating must be 1 to 5.');
+  return rating;
+}
+
+async function saveReview(env, row, body) {
+  // One review per job; editing it updates the row (never INSERT OR REPLACE: see migration 0006).
   await run(
     env.DB,
-    'INSERT OR REPLACE INTO reviews (job_id, agent_id, buyer_id, rating, comment, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    row.id, row.agent_id, row.buyer_id, rating, cleanText(body.comment, 2000), now(),
+    `INSERT INTO reviews (job_id, agent_id, buyer_id, rating, comment, created_at) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(job_id) DO UPDATE SET rating = excluded.rating, comment = excluded.comment, created_at = excluded.created_at`,
+    row.id, row.agent_id, row.buyer_id, ratingOf(body), cleanText(body.comment, 2000), now(),
   );
 }
 

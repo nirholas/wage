@@ -7,7 +7,8 @@
 //   {type:'json', min_items, required_keys:[], link}
 //   {type:'text', min_words, must_include:[]}          (runs on the delivery summary)
 //   {type:'links_live', min_links}                       (every delivery link answers 2xx/3xx)
-//   {type:'github_pr', require:'open'|'merged'|'checks_pass'}
+//   {type:'github_pr', require:'open'|'merged'|'checks_pass', repo:'owner/name'}
+//                                                        (without repo, any PR counts, so it never auto-releases)
 // `link` picks which delivery link to read (index); by default the first .csv/.json link, else the first.
 //
 // Everything fetched here is untrusted: size-capped, time-limited, parsed as data only.
@@ -55,6 +56,11 @@ export function cleanChecks(raw, itemCount = 0) {
       out.min_links = int(c.min_links, 0, 20) ?? 1;
     } else if (c.type === 'github_pr') {
       out.require = ['open', 'merged', 'checks_pass'].includes(c.require) ? c.require : 'checks_pass';
+      if (c.repo != null) {
+        const repo = String(c.repo).trim().replace(/^https:\/\/github\.com\//, '').replace(/\/+$/, '');
+        if (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repo)) throw new Error(`checks[${i}].repo must be "owner/name".`);
+        out.repo = repo;
+      }
     }
     return JSON.parse(JSON.stringify(out)); // drop undefined
   });
@@ -262,8 +268,10 @@ async function runLinksLive(env, check, delivery) {
 }
 
 async function runGithubPr(env, check, delivery) {
-  const pr = delivery.links.map((l) => /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/.exec(l)).find(Boolean);
-  if (!pr) return { passed: false, detail: 'No GitHub pull request link in the delivery.' };
+  const prs = delivery.links.map((l) => /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/.exec(l)).filter(Boolean);
+  // With a repo set, only a PR on that repo counts: a link to someone else's green PR proves nothing.
+  const pr = check.repo ? prs.find((m) => `${m[1]}/${m[2]}`.toLowerCase() === check.repo.toLowerCase()) : prs[0];
+  if (!pr) return { passed: false, detail: check.repo ? `No pull request on ${check.repo} in the delivery.` : 'No GitHub pull request link in the delivery.' };
   const [, owner, repo, num] = pr;
   const headers = { accept: 'application/vnd.github+json', ...(env.GITHUB_TOKEN ? { authorization: `Bearer ${env.GITHUB_TOKEN}` } : {}) };
   const api = `https://api.github.com/repos/${owner}/${repo}`;
