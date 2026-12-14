@@ -185,6 +185,22 @@ describe('text tool calls from open models', () => {
     assert.deepEqual(calls.map((c) => c.name), ['a', 'b']);
     assert.equal(parseTextToolCalls('[a(x=1), b(y="two")]').length, 2);
   });
+  it('hostile input stays fast (no quadratic scans; anyone can POST text here)', () => {
+    const N = 200_000;
+    const inputs = [
+      '<think>'.repeat(N / 7), '<｜tool▁call▁begin｜>'.repeat(N / 20), 'to=functions.x <|message|>'.repeat(N / 26),
+      '<|message|>'.repeat(N / 11), '['.repeat(N), '{'.repeat(N), '>>>a\n'.repeat(N / 5), 'Action: x\nAction Input: '.repeat(N / 25),
+      '<tool_call>' + ' '.repeat(N), '```json\n'.repeat(N / 8), `[${'a(x=1), '.repeat(N / 8)}]`, '<|tool_call_begin|>'.repeat(N / 19),
+    ];
+    for (const text of inputs) {
+      const t = performance.now();
+      parseTextToolCalls(text);
+      const ms = performance.now() - t;
+      assert.ok(ms < 3000, `${text.slice(0, 30)}… took ${ms.toFixed(0)} ms`);
+    }
+    // Calls per reply are capped.
+    assert.equal(parseTextToolCalls('<tool_call>{"name":"a","arguments":{}}</tool_call>'.repeat(100)).length, 20);
+  });
   it('prose is not a call', () => {
     for (const t of ['I found 3 jobs. The best is the leads job.', 'The JSON format is {"a": 1}.', '', 'Use list_jobs() to search.']) {
       assert.deepEqual(parseTextToolCalls(t), [], t);

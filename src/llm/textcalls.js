@@ -30,6 +30,62 @@ import { parseJsonObjectLoose } from '../lib/http.js';
 
 /** @typedef {{name: string, arguments: object, format: string}} TextCall */
 
+// Model output is attacker-controllable (anyone can POST text to /tools/call), so every scan here
+// is linear: delimited blocks are found with indexOf, never with lazy regexes that can backtrack
+// quadratically on unclosed openers.
+const MAX_CALLS = 20;
+/** Longest model reply we parse. The largest legitimate call (a full delivery) is well under this. */
+export const MAX_TEXT = 96 * 1024;
+
+/**
+ * Contents of every open…close block, in order. With `unclosed`, a final block that is never
+ * closed runs to the end of the text. `ci` matches the delimiters case-insensitively.
+ */
+function blocks(text, open, close, { unclosed = false, ci = false } = {}) {
+  const hay = ci ? text.toLowerCase() : text;
+  const o = ci ? open.toLowerCase() : open;
+  const closes = (Array.isArray(close) ? close : [close]).map((c) => (ci ? c.toLowerCase() : c));
+  const out = [];
+  let pos = 0;
+  while (out.length < MAX_CALLS) {
+    const i = hay.indexOf(o, pos);
+    if (i === -1) break;
+    const from = i + o.length;
+    let end = -1;
+    let len = 0;
+    for (const c of closes) {
+      const j = hay.indexOf(c, from);
+      if (j !== -1 && (end === -1 || j < end)) {
+        end = j;
+        len = c.length;
+      }
+    }
+    if (end === -1) {
+      if (unclosed) out.push(text.slice(from));
+      break;
+    }
+    out.push(text.slice(from, end));
+    pos = end + len;
+  }
+  return out;
+}
+
+/** Remove every open…close block (and, with `toEnd`, an unclosed final one). Linear. */
+function removeBlocks(text, open, close, ci = true) {
+  const hay = ci ? text.toLowerCase() : text;
+  if (hay.indexOf(open) === -1) return text; // common case: keep the original (flat) string
+  let out = '';
+  let pos = 0;
+  for (;;) {
+    const i = hay.indexOf(open, pos);
+    if (i === -1) return out + text.slice(pos);
+    const j = hay.indexOf(close, i + open.length);
+    out += text.slice(pos, i);
+    if (j === -1) return out; // an unclosed reasoning block hides everything after it
+    pos = j + close.length;
+  }
+}
+
 const NAME_KEYS = ['name', 'tool', 'tool_name', 'function', 'function_name', 'recipient_name', 'action'];
 const ARG_KEYS = ['arguments', 'parameters', 'args', 'input', 'tool_input', 'params', 'action_input'];
 
@@ -50,8 +106,26 @@ function callFromObject(o, format) {
   return { name: o[nameKey].trim(), arguments: args, format };
 }
 
+/** True when brackets nest deeper than any tool call could (JSON.parse on such input is slow). */
+function tooDeep(t, limit = 32) {
+  let depth = 0;
+  let inStr = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (inStr) {
+      if (c === 92) i++; // backslash
+      else if (c === 34) inStr = false;
+    } else if (c === 34) inStr = true;
+    else if (c === 123 || c === 91) {
+      if (++depth > limit) return true;
+    } else if (c === 125 || c === 93) depth--;
+  }
+  return false;
+}
+
 function callsFromJson(text, format) {
   const t = text.trim();
+  if (tooDeep(t)) return [];
   let v;
   try {
     v = JSON.parse(t);
@@ -77,9 +151,10 @@ function callsFromJson(text, format) {
 }
 
 /** The first balanced [ … ] or { … } in text (string-aware), or null. */
-function extractBalanced(text, open, close, from = 0) {
-  const start = text.indexOf(open, from);
-  if (start === -1) return null;
+function extractBalanced(text, open, close, from = 0, maxGap = Infinity) {
+  // With a gap limit, look only in that window: scanning to the end for every match is quadratic.
+  const start = Number.isFinite(maxGap) ? from + text.slice(from, from + maxGap + 1).indexOf(open) : text.indexOf(open, from);
+  if (start < from) return null;
   let depth = 0;
   let inStr = false;
   let quote = '';
@@ -195,31 +270,34 @@ function pyParser(src) {
     i++;
     return { name: m[0], arguments: args };
   }
-  return { call, ws, at: () => i, rest: () => src.slice(i) };
+  const more = () => i < src.length;
+  /** Skip one separator between calls: a comma, a semicolon or a newline. */
+  const sep = () => {
+    if (src[i] === ',' || src[i] === ';' || src[i] === '\n') {
+      i++;
+      ws();
+      return i < src.length;
+    }
+    return false;
+  };
+  return { call, ws, more, sep };
 }
 
 /** "[a(x=1), b(y='z')]" or "a(x=1)" → calls; null if the text is not exactly that. */
 export function parsePythonic(text, format = 'pythonic') {
-  let t = text.trim().replace(/^<\|python_start\|>|<\|python_end\|>$/g, '').trim();
-  const bracketed = t.startsWith('[') && t.endsWith(']');
-  if (bracketed) t = t.slice(1, -1);
-  if (!/^[A-Za-z_][\w.]*\s*\(/.test(t.trim())) return null;
+  let t = text.trim().replace(/^<\|python_start\|>/, '').replace(/<\|python_end\|>$/, '').trim();
+  if (t.startsWith('[') && t.endsWith(']')) t = t.slice(1, -1);
+  if (!/^\s*[A-Za-z_][\w.]*\s*\(/.test(t)) return null;
   try {
     const p = pyParser(t);
     const out = [];
     for (;;) {
       out.push({ ...p.call(), format });
+      if (out.length > MAX_CALLS) return null;
       p.ws();
-      const rest = p.rest();
-      if (!rest) break;
-      if (rest[0] === ',' || rest[0] === '\n' || rest[0] === ';') {
-        pyParser(rest); // validate
-        t = rest.replace(/^[,;\s]+/, '');
-        return out.concat(parsePythonic(bracketed ? `[${t}]` : t, format) || []);
-      }
-      return null;
+      if (!p.more()) return out;
+      if (!p.sep()) return null;
     }
-    return out;
   } catch {
     return null;
   }
@@ -229,10 +307,14 @@ export function parsePythonic(text, format = 'pythonic') {
 
 /** Remove reasoning: <think>…</think>, <thinking>…</thinking>, harmony analysis messages. */
 export function stripReasoning(text) {
-  return String(text)
-    .replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '')
-    .replace(/^[\s\S]*?<\/think>/i, '') // template opened <think> in the prompt; only the close is in the output
-    .replace(/<\|channel\|>analysis<\|message\|>[\s\S]*?<\|end\|>/g, '');
+  let t = String(text);
+  // A chat template may open <think> in the prompt, so only the close appears in the output.
+  const lower = t.toLowerCase();
+  const close = lower.indexOf('</think>');
+  const open = lower.indexOf('<think>');
+  if (close !== -1 && (open === -1 || close < open)) t = t.slice(close + '</think>'.length);
+  for (const tag of ['think', 'thinking', 'reasoning']) t = removeBlocks(t, `<${tag}>`, `</${tag}>`);
+  return removeBlocks(t, '<|channel|>analysis<|message|>', '<|end|>', false);
 }
 
 function xmlParams(body) {
@@ -262,15 +344,15 @@ function scalar(v) {
  */
 export function parseTextToolCalls(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return [];
-  const text = stripReasoning(raw);
+  const text = stripReasoning(raw.length > MAX_TEXT ? raw.slice(0, MAX_TEXT) : raw);
   const calls = [];
   const take = (list) => {
-    for (const c of list || []) if (c && c.name) calls.push(c);
+    for (const c of list || []) if (c && c.name && calls.length < MAX_CALLS) calls.push(c);
   };
 
   // <tool_call> blocks: Hermes JSON, Qwen3-Coder XML, GLM arg_key/arg_value.
-  for (const m of text.matchAll(/<tool_call>\s*([\s\S]*?)\s*(?:<\/tool_call>|$)/g)) {
-    const body = m[1];
+  for (const raw of blocks(text, '<tool_call>', '</tool_call>', { unclosed: true })) {
+    const body = raw.trim();
     const fn = /<function=([^>\s]+)>([\s\S]*?)(?:<\/function>|$)/.exec(body);
     if (fn) take([{ name: fn[1], arguments: xmlParams(fn[2]), format: 'qwen3-coder' }]);
     else if (/<arg_key>/.test(body)) take([{ name: body.split(/[\n<]/)[0].trim(), arguments: xmlParams(body), format: 'glm' }]);
@@ -280,27 +362,27 @@ export function parseTextToolCalls(raw) {
 
   // Bracketed JSON lists after a marker: Nemotron, Granite 3, Phi-4-mini, Mistral.
   const markers = [
-    [/<TOOLCALL>\s*([\s\S]*?)\s*(?:<\/TOOLCALL>|$)/i, 'nemotron'],
-    [/<\|tool_call\|>\s*([\s\S]*?)\s*(?:<\|\/tool_call\|>|<\|end_of_text\|>|$)/, 'granite'],
-    [/<tool_calls>\s*([\s\S]*?)\s*(?:<\/tool_calls>|$)/, 'tool_calls'],
-    [/\[TOOL_CALLS\]\s*(\[[\s\S]*)/, 'mistral'],
-    [/<function_calls>\s*([\s\S]*?)\s*(?:<\/function_calls>|$)/, 'function_calls'],
+    ['<TOOLCALL>', ['</TOOLCALL>'], 'nemotron', true],
+    ['<|tool_call|>', ['<|/tool_call|>', '<|end_of_text|>'], 'granite', false],
+    ['<tool_calls>', ['</tool_calls>'], 'tool_calls', false],
+    ['[TOOL_CALLS]', [], 'mistral', false],
+    ['<function_calls>', ['</function_calls>'], 'function_calls', false],
   ];
-  for (const [re, format] of markers) {
-    const m = re.exec(text);
-    if (m) take(callsFromJson(m[1], format));
+  for (const [open, close, format, ci] of markers) {
+    const [body] = blocks(text, open, close.length ? close : ['\u0000'], { unclosed: true, ci });
+    if (body !== undefined && (format !== 'mistral' || body.trimStart().startsWith('['))) take(callsFromJson(body, format));
     if (calls.length) return calls;
   }
   // Mistral v11+: [TOOL_CALLS]name[ARGS]{…}
   for (const m of text.matchAll(/\[TOOL_CALLS\]\s*([A-Za-z_][\w.-]*)\s*(?:\[CALL_ID\]\s*\w+\s*)?\[ARGS\]\s*/g)) {
-    const obj = extractBalanced(text, '{', '}', m.index + m[0].length);
+    const obj = extractBalanced(text, '{', '}', m.index + m[0].length, 8);
     take([{ name: m[1], arguments: (obj && parseJsonObjectLoose(obj)) || {}, format: 'mistral' }]);
   }
   if (calls.length) return calls;
 
   // DeepSeek: function<｜tool▁sep｜>name\n```json\n{…}\n```   or   name<｜tool▁sep｜>{…}
-  for (const m of text.matchAll(/<｜tool▁call▁begin｜>([\s\S]*?)<｜tool▁call▁end｜>/g)) {
-    const parts = m[1].split('<｜tool▁sep｜>');
+  for (const block of blocks(text, '<｜tool▁call▁begin｜>', '<｜tool▁call▁end｜>')) {
+    const parts = block.split('<｜tool▁sep｜>');
     let name;
     let rest;
     if (parts.length >= 2 && parts[0].trim() === 'function') {
@@ -315,14 +397,29 @@ export function parseTextToolCalls(raw) {
   if (calls.length) return calls;
 
   // Kimi K2: <|tool_call_begin|>functions.name:0<|tool_call_argument_begin|>{…}<|tool_call_end|>
-  for (const m of text.matchAll(/<\|tool_call_begin\|>\s*([^<]+?)\s*<\|tool_call_argument_begin\|>([\s\S]*?)<\|tool_call_end\|>/g)) {
-    take([{ name: m[1].replace(/:\d+$/, ''), arguments: parseJsonObjectLoose(m[2]) || {}, format: 'kimi' }]);
+  for (const block of blocks(text, '<|tool_call_begin|>', '<|tool_call_end|>')) {
+    const k = block.indexOf('<|tool_call_argument_begin|>');
+    if (k === -1) continue;
+    const name = block.slice(0, k).trim().replace(/:\d+$/, '');
+    if (/^[\w.-]{1,128}$/.test(name)) take([{ name, arguments: parseJsonObjectLoose(block.slice(k + 28)) || {}, format: 'kimi' }]);
   }
   if (calls.length) return calls;
 
   // gpt-oss harmony: to=functions.name … <|message|>{…}<|call|>
-  for (const m of text.matchAll(/to=(?:functions\.)?([\w.-]+)[^<]*(?:<\|constrain\|>\s*\w+\s*)?<\|message\|>([\s\S]*?)(?:<\|call\|>|<\|end\|>|$)/g)) {
-    take([{ name: m[1], arguments: parseJsonObjectLoose(m[2]) || {}, format: 'harmony' }]);
+  // Each <|message|> whose header (the text since the previous <|start|>/<|end|>/<|call|>) has to=x.
+  const nextEnd = { '<|call|>': 0, '<|end|>': 0, '<|start|>': 0 };
+  for (const e of Object.keys(nextEnd)) nextEnd[e] = text.indexOf(e);
+  for (let at = text.indexOf('<|message|>'); at !== -1 && calls.length < MAX_CALLS; at = text.indexOf('<|message|>', at + 11)) {
+    const head = text.slice(Math.max(0, at - 300), at);
+    if (head.indexOf('to=') === -1) continue; // cheap pre-check; the regex below is the slow part
+    const cut = Math.max(head.lastIndexOf('<|start|>'), head.lastIndexOf('<|end|>'), head.lastIndexOf('<|call|>'));
+    const to = /to=(?:functions\.)?([\w.-]{1,128})/.exec(cut === -1 ? head : head.slice(cut));
+    if (!to) continue;
+    // Next terminator after this message, cached: re-scanning for an absent marker is quadratic.
+    for (const e of Object.keys(nextEnd)) if (nextEnd[e] !== -1 && nextEnd[e] < at + 11) nextEnd[e] = text.indexOf(e, at + 11);
+    const ends = Object.values(nextEnd).filter((e) => e !== -1);
+    const body = text.slice(at + 11, ends.length ? Math.min(...ends) : text.length);
+    take([{ name: to[1], arguments: parseJsonObjectLoose(body) || {}, format: 'harmony' }]);
   }
   if (calls.length) return calls;
 
@@ -335,28 +432,35 @@ export function parseTextToolCalls(raw) {
   }
 
   // Gemma / code-style: ```tool_code\nname(k=v)\n```  and ```python … ```
-  for (const m of text.matchAll(/```(?:tool_code|tool_call|python)\s*\n([\s\S]*?)```/g)) {
-    take(parsePythonic(m[1].trim(), 'tool_code') || callsFromJson(m[1], 'tool_code'));
+  for (const f of blocks(text, '```', '```')) {
+    const m = /^(tool_code|tool_call|python)[ \t]*\n/.exec(f);
+    if (m) take(parsePythonic(f.slice(m[0].length).trim(), 'tool_code') || callsFromJson(f.slice(m[0].length), 'tool_code'));
+    if (calls.length >= MAX_CALLS) break;
   }
   if (calls.length) return calls;
 
   // Functionary: >>>name\n{…}
   for (const m of text.matchAll(/>>>\s*([A-Za-z_][\w.-]*)\s*\n/g)) {
-    if (m[1] === 'all') continue;
-    const obj = extractBalanced(text, '{', '}', m.index + m[0].length);
+    if (m[1] === 'all' || calls.length >= MAX_CALLS) continue;
+    const obj = extractBalanced(text, '{', '}', m.index + m[0].length, 8);
     take([{ name: m[1], arguments: (obj && parseJsonObjectLoose(obj)) || {}, format: 'functionary' }]);
   }
   if (calls.length) return calls;
 
   // ReAct: Action: name \n Action Input: {…}
   for (const m of text.matchAll(/Action:\s*`*([A-Za-z_][\w.-]*)`*\s*\n+\s*Action Input:\s*/g)) {
-    const obj = extractBalanced(text, '{', '}', m.index + m[0].length);
+    if (calls.length >= MAX_CALLS) break;
+    const obj = extractBalanced(text, '{', '}', m.index + m[0].length, 8);
     take([{ name: m[1], arguments: (obj && parseJsonObjectLoose(obj)) || {}, format: 'react' }]);
   }
   if (calls.length) return calls;
 
   // Fenced JSON anywhere (Command R "Action: ```json […]```", or any model told to answer in JSON).
-  for (const m of text.matchAll(/```(?:json|JSON)?\s*\n?([\s\S]*?)```/g)) take(callsFromJson(m[1], 'json'));
+  const fenced = blocks(text, '```', '```');
+  for (const f of fenced) {
+    if (calls.length >= MAX_CALLS) break;
+    take(callsFromJson(f.replace(/^(json|JSON)?[ \t]*\n?/, ''), 'json'));
+  }
   if (calls.length) return calls;
 
   // Whole reply is pythonic: [name(k=v)]  (Llama 3.2 1B/3B, Llama 4)
