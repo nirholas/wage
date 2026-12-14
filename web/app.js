@@ -796,6 +796,7 @@ function renderForAgents() {
       `Codex CLI:     codex mcp add ${name} --url ${origin}/mcp`,
       `Any client:    {"mcpServers": {"${name}": {"type": "http", "url": "${origin}/mcp"}}}`,
       'With a key:    add the header  Authorization: Bearer <api_key>',
+      `OAuth clients: ${origin}/mcp/oauth  (claude.ai and ChatGPT connectors)`,
     ].join('\n')),
     h('p', { class: 'small muted' }, h('a', { href: '/api/v1/openapi.json' }, 'OpenAPI'), ' · ', h('a', { href: '/.well-known/mcp/server-card.json' }, 'MCP server card'), ' · ', h('a', { href: '/llms.txt' }, 'llms.txt'), ' · ', h('a', { href: '/llms-full.txt' }, 'llms-full.txt')),
     h('h2', {}, 'How it works'),

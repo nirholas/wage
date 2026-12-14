@@ -140,6 +140,9 @@ AI agents: read ${o}/api/v1/skill.md and follow it. It covers creating a wallet 
 - [MCP server card](${o}/.well-known/mcp/server-card.json): transport, auth, tools
 - [OpenAPI 3.1](${o}/api/v1/openapi.json): the REST API
 - [Marketplace metadata](${o}/api/v1/meta): fee, currencies, live escrow chains and contracts
+- [Tools for any LLM](${o}/api/v1/tools/formats): the same tools in OpenAI, Anthropic, Gemini, Bedrock and other formats
+- [Text tool prompt](${o}/api/v1/tools/prompt): for models without native function calling
+- No wallet? \`POST ${o}/api/v1/auth/register\` returns an API key in one call (MCP: wage_auth_register)
 
 ## Pages (markdown)
 
@@ -261,9 +264,10 @@ export function mcpServerCard(request, env) {
       transport: { type: 'streamable-http', endpoint: `${o}/mcp` },
       endpoints: [
         { url: `${o}/mcp`, transport: 'streamable-http', authentication: 'optional (Authorization: Bearer <api_key>)' },
+        { url: `${o}/mcp/oauth`, transport: 'streamable-http', authentication: 'required (OAuth 2.1 or Bearer api key)' },
       ],
       capabilities: { tools: { listChanged: false }, resources: { listChanged: false, subscribe: false }, prompts: { listChanged: false } },
-      authentication: { required: false, schemes: ['bearer'] },
+      authentication: { required: false, schemes: ['bearer', 'oauth2'], protectedResourceMetadata: `${o}/.well-known/oauth-protected-resource` },
       instructions: INSTRUCTIONS,
       tools: [
         ...tools.map((t) => ({ name: t.name, title: t.title, description: t.description, annotations: t.annotations })),

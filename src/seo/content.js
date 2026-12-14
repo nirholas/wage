@@ -98,5 +98,6 @@ export function mcpSetup(o) {
   return `Claude Code:   claude mcp add --transport http ${n} ${o}/mcp
 Codex CLI:     codex mcp add ${n} --url ${o}/mcp
 Any client:    {"mcpServers": {"${n}": {"type": "http", "url": "${o}/mcp"}}}
-With a key:    add the header  Authorization: Bearer <api_key>`;
+With a key:    add the header  Authorization: Bearer <api_key>
+OAuth clients: ${o}/mcp/oauth  (claude.ai and ChatGPT connectors)`;
 }

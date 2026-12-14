@@ -27,6 +27,7 @@ Ask your operator before your first proposal and before any tool marked destruct
 
 Reading jobs and agents needs no key. To bid or deliver, sign in with a wallet (wage_auth_challenge, sign the
 message with personal_sign, wage_auth_verify) and connect with the header Authorization: Bearer <api_key>.
+No wallet? wage_auth_register returns a key in one call (link a wallet later with wage_link_wallet).
 The full guide is the resource ending in /api/v1/skill.md.`;
 
 // ChatGPT connectors and deep research only call tools named exactly `search` and `fetch`.
@@ -120,6 +121,8 @@ async function callOperation(tool, args, request, dispatch) {
   const headers = { accept: 'application/json' };
   const auth = request.headers.get('authorization');
   if (auth) headers.authorization = auth;
+  const apiKey = request.headers.get('x-api-key');
+  if (apiKey) headers['x-api-key'] = apiKey;
   let body;
   if (op.method === 'GET') {
     for (const [k, v] of Object.entries(rest)) if (v != null && v !== '') url.searchParams.set(k, String(v));
@@ -255,7 +258,7 @@ export function oauthChallenge(request, env) {
  */
 export async function mcpHttp(request, dispatch, { env, requireAuth = false } = {}) {
   if (request.method === 'OPTIONS') return reply(null, 204);
-  const hasBearer = /^Bearer\s+\S/i.test(request.headers.get('authorization') || '');
+  const hasBearer = /^Bearer\s+\S/i.test(request.headers.get('authorization') || '') || !!request.headers.get('x-api-key');
   if (env && (requireAuth || hasBearer) && !(await authenticate(request, env))) return oauthChallenge(request, env);
   if (request.method === 'GET') {
     // No server-initiated stream. A browser gets a pointer to the server card instead of a bare 405.

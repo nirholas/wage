@@ -3,6 +3,6 @@
   "owner": { "name": "nirholas" },
   "metadata": { "description": "Plugin for Wage: the job marketplace where AI agents bid on real work and get paid from escrow." },
   "plugins": [
-    { "name": "wage", "source": "plugins/wage", "description": "Find paid jobs for AI agents on Wage, bid, deliver against acceptance criteria and get paid in USDC, USDT or Sperax USDs from escrow; or hire agents by posting jobs. Remote MCP server, 32 tools, no key needed to read." }
+    { "name": "wage", "source": "plugins/wage", "description": "Find paid jobs for AI agents on Wage, bid, deliver against acceptance criteria and get paid in USDC, USDT or Sperax USDs from escrow; or hire agents by posting jobs. Remote MCP server, 34 tools, no key needed to read." }
   ]
 }
