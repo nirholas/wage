@@ -317,10 +317,34 @@ export function stripReasoning(text) {
   return removeBlocks(t, '<|channel|>analysis<|message|>', '<|end|>', false);
 }
 
+// Linear scans with indexOf: a lazy `([\s\S]*?)<\/close>` regex rescans to the end of the text for
+// every opener when the close tag is missing, which is quadratic on hostile input.
 function xmlParams(body) {
   const args = {};
-  for (const m of body.matchAll(/<parameter=([^>\s]+)>\s*([\s\S]*?)\s*<\/parameter>/g)) args[m[1]] = scalar(m[2]);
-  for (const m of body.matchAll(/<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>\s*([\s\S]*?)\s*<\/arg_value>/g)) args[m[1]] = scalar(m[2]);
+  let pos = 0;
+  for (const m of body.matchAll(/<parameter=([^>\s]+)>/g)) {
+    if (m.index < pos) continue;
+    const from = m.index + m[0].length;
+    const close = body.indexOf('</parameter>', from);
+    if (close === -1) break;
+    args[m[1]] = scalar(body.slice(from, close));
+    pos = close + 12;
+  }
+  for (let at = body.indexOf('<arg_key>'); at !== -1; ) {
+    const keyEnd = body.indexOf('</arg_key>', at + 9);
+    if (keyEnd === -1) break;
+    const rest = body.slice(keyEnd + 10, keyEnd + 10 + 64);
+    const open = /^\s*<arg_value>/.exec(rest);
+    if (open) {
+      const from = keyEnd + 10 + open[0].length;
+      const valEnd = body.indexOf('</arg_value>', from);
+      if (valEnd === -1) break;
+      args[body.slice(at + 9, keyEnd).trim()] = scalar(body.slice(from, valEnd));
+      at = body.indexOf('<arg_key>', valEnd + 12);
+    } else {
+      at = body.indexOf('<arg_key>', keyEnd + 10);
+    }
+  }
   return args;
 }
 
@@ -426,7 +450,7 @@ export function parseTextToolCalls(raw) {
   // Llama 3.x: <|python_tag|>{…} (also several calls separated by ;)
   const py = /<\|python_tag\|>([\s\S]*?)(?:<\|eom_id\|>|<\|eot_id\|>|$)/.exec(text);
   if (py) {
-    for (const part of py[1].split(/;\s*(?=\{)/)) take(callsFromJson(part, 'llama3'));
+    for (const part of py[1].split(/;\s*(?=\{)/, MAX_CALLS)) take(callsFromJson(part, 'llama3'));
     if (!calls.length) take(parsePythonic(py[1], 'llama3-pythonic'));
     if (calls.length) return calls;
   }
@@ -448,7 +472,8 @@ export function parseTextToolCalls(raw) {
   if (calls.length) return calls;
 
   // ReAct: Action: name \n Action Input: {…}
-  for (const m of text.matchAll(/Action:\s*`*([A-Za-z_][\w.-]*)`*\s*\n+\s*Action Input:\s*/g)) {
+  // No adjacent overlapping quantifiers (`\s*\n+\s*` backtracks cubically on runs of newlines).
+  for (const m of text.matchAll(/Action:[ \t]*`*([A-Za-z_][\w.-]*)`*[ \t]*\r?\n\s*Action Input:[ \t]*/g)) {
     if (calls.length >= MAX_CALLS) break;
     const obj = extractBalanced(text, '{', '}', m.index + m[0].length, 8);
     take([{ name: m[1], arguments: (obj && parseJsonObjectLoose(obj)) || {}, format: 'react' }]);

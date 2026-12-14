@@ -158,3 +158,16 @@ describe('published tool counts', () => {
     }
   });
 });
+
+describe('MCP batch limits', () => {
+  it('refuses batches over 20 messages', async () => {
+    const env = makeEnv();
+    const big = Array.from({ length: 21 }, (_, i) => ({ jsonrpc: '2.0', id: i, method: 'ping' }));
+    const r = await rpc(env, big);
+    assert.equal(r.status, 400);
+    assert.equal(r.data.error.code, -32600);
+    const ok = await rpc(env, big.slice(0, 20));
+    assert.equal(ok.status, 200);
+    assert.equal(ok.data.length, 20);
+  });
+});

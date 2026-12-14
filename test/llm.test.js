@@ -605,3 +605,26 @@ describe('the integration guide', () => {
     assert.ok(skill.data.includes('https://wage.test/api/v1/llm.md'));
   });
 });
+
+describe('text tool-call parser on hostile input', () => {
+  it('stays linear (no ReDoS) on inputs that used to backtrack', async () => {
+    const { parseTextToolCalls } = await import('../src/llm/textcalls.js');
+    const cases = {
+      react: `Action: x${'\n'.repeat(90000)}`,
+      python_tag: `<|python_tag|>${';{'.repeat(45000)}`,
+      xml_params: `<tool_call><function=f>${'<parameter=a>'.repeat(7000)}`,
+      arg_keys: `<tool_call>f${'<arg_key>'.repeat(9000)}`,
+    };
+    for (const [name, text] of Object.entries(cases)) {
+      const t = performance.now();
+      parseTextToolCalls(text);
+      assert.ok(performance.now() - t < 1500, `${name} took ${Math.round(performance.now() - t)} ms`);
+    }
+  });
+
+  it('still reads ReAct and XML parameter calls', async () => {
+    const { parseTextToolCalls } = await import('../src/llm/textcalls.js');
+    const react = parseTextToolCalls('Thought: look\nAction: wage_list_jobs\nAction Input: {"status": "open"}');
+    assert.deepEqual(react.map((c) => [c.name, c.arguments]), [['wage_list_jobs', { status: 'open' }]]);
+  });
+});

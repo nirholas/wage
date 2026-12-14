@@ -308,3 +308,23 @@ describe('service pages', () => {
     assert.ok((await (await get(e, '/sitemap.xml')).text()).includes(`/services/${id}</loc>`));
   });
 });
+
+describe('page safety headers and redirects', () => {
+  it('never turns //host/ into a cross-origin redirect', async () => {
+    const e = env();
+    for (const path of ['//evil.example/', '///evil.example/x/', '/jobs/']) {
+      const r = await get(e, path);
+      if (r.status === 301) assert.equal(new URL(r.headers.get('location')).origin, 'https://wage.test', path);
+    }
+    const r = await get(e, '//evil.example/');
+    assert.equal(r.status, 301);
+    assert.equal(r.headers.get('location'), 'https://wage.test/evil.example');
+  });
+
+  it('forbids framing with headers (the meta CSP cannot)', async () => {
+    const r = await get(env(), '/');
+    assert.equal(r.headers.get('x-frame-options'), 'DENY');
+    assert.match(r.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    assert.match(r.headers.get('content-security-policy'), /script-src 'self'/);
+  });
+});

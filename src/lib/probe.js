@@ -25,7 +25,8 @@ export function probeAllowed(resource) {
     return false;
   }
   if (u.protocol !== 'https:' || u.username || u.password) return false;
-  const h = u.hostname.toLowerCase();
+  // A trailing dot is the same host ('localhost.' is localhost): drop it before the checks.
+  const h = u.hostname.toLowerCase().replace(/\.+$/, '');
   if (!h.includes('.') || /^[\d.]+$/.test(h) || h.includes(':') || h.startsWith('[')) return false;
   return !/(^|\.)(localhost|local|internal|intranet|lan|home|corp|localdomain|arpa)$/.test(h);
 }
@@ -88,13 +89,26 @@ export async function probe({ resource, method, listed_price: listed }, { fetchI
   const started = Date.now();
   let res;
   try {
-    res = await fetchImpl(resource, {
-      method: post ? method : 'GET',
-      headers: { accept: 'application/json', 'user-agent': UA, ...(post ? { 'content-type': 'application/json' } : {}) },
-      body: post ? '{}' : undefined,
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    // Redirects are followed by hand so every hop passes the same host check as the listing.
+    const signal = AbortSignal.timeout(timeoutMs);
+    let url = resource;
+    let usePost = post;
+    for (let hop = 0; ; hop++) {
+      res = await fetchImpl(url, {
+        method: usePost ? method : 'GET',
+        headers: { accept: 'application/json', 'user-agent': UA, ...(usePost ? { 'content-type': 'application/json' } : {}) },
+        body: usePost ? '{}' : undefined,
+        redirect: 'manual',
+        signal,
+      });
+      const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+      if (!location) break;
+      res.body?.cancel().catch(() => {});
+      const next = new URL(location, url).href;
+      if (hop >= 3 || !probeAllowed(next)) return { outcome: 'x', code: res.status, ms: Date.now() - started, price: null, error: 'redirect not followed' };
+      if (res.status !== 307 && res.status !== 308) usePost = false;
+      url = next;
+    }
   } catch (e) {
     return { outcome: 'x', code: null, ms: Date.now() - started, price: null, error: String(e?.name === 'TimeoutError' ? 'timeout' : e?.message || e).slice(0, 120) };
   }

@@ -113,6 +113,8 @@ function reply(body, status = 200, extra = {}) {
   });
 }
 
+
+const MAX_BATCH = 20;
 /** Run one REST operation through the app router. */
 async function callOperation(tool, args, request, dispatch) {
   const { op } = tool;
@@ -128,6 +130,9 @@ async function callOperation(tool, args, request, dispatch) {
   if (auth) headers.authorization = auth;
   const apiKey = request.headers.get('x-api-key');
   if (apiKey) headers['x-api-key'] = apiKey;
+  // Per-IP limits inside routes (registration, sign-in) must see the real client, not 'unknown'.
+  const ip = request.headers.get('cf-connecting-ip');
+  if (ip) headers['cf-connecting-ip'] = ip;
   let body;
   if (op.method === 'GET') {
     for (const [k, v] of Object.entries(rest)) if (v != null && v !== '') url.searchParams.set(k, String(v));
@@ -283,6 +288,8 @@ export async function mcpHttp(request, dispatch, { env, requireAuth = false } = 
   const batch = Array.isArray(body);
   const msgs = batch ? body : [body];
   if (!msgs.length) return reply(rpcError(null, -32600, 'Empty batch'), 400);
+  // Internal calls skip the edge rate limits, so one POST must not fan out into thousands of calls.
+  if (msgs.length > MAX_BATCH) return reply(rpcError(null, -32600, `Batch too large (at most ${MAX_BATCH} messages).`), 400);
   const out = [];
   for (const m of msgs) {
     try {

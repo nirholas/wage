@@ -480,3 +480,23 @@ describe('bazaar: pages', () => {
     assert.match(llms.data, /bazaar\/best\?q=web\+search/);
   });
 });
+
+describe('probe safety', () => {
+  it('re-checks every redirect hop and treats trailing-dot hosts like the bare host', async () => {
+    const { probe, probeAllowed } = await import('../src/lib/probe.js');
+    assert.equal(probeAllowed('https://localhost./x'), false);
+    assert.equal(probeAllowed('https://api.internal./x'), false);
+    assert.equal(probeAllowed('https://api.example./x'), true);
+    const seen = [];
+    const fetchImpl = async (url) => {
+      seen.push(url);
+      if (url === 'https://hop.example/a') return new Response(null, { status: 302, headers: { location: 'https://hop.example/b' } });
+      if (url === 'https://hop.example/b') return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/admin' } });
+      return new Response('{}', { status: 402 });
+    };
+    const r = await probe({ resource: 'https://hop.example/a', method: 'GET', listed_price: 1000 }, { fetchImpl });
+    assert.equal(r.outcome, 'x');
+    assert.equal(r.error, 'redirect not followed');
+    assert.deepEqual(seen, ['https://hop.example/a', 'https://hop.example/b']);
+  });
+});

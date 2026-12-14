@@ -51,7 +51,8 @@ function match(pathname) {
     path = path.slice(0, -3);
     md = true;
   }
-  if (path.length > 1 && path.endsWith('/')) return { redirect: path.replace(/\/+$/, '') };
+  // Collapse leading slashes too: '//evil.example/' must never become a protocol-relative redirect.
+  if (path.length > 1 && path.endsWith('/')) return { redirect: `/${path.replace(/^\/+/, '').replace(/\/+$/, '')}` };
   for (const [re, name, hasMd] of PAGES) {
     const m = re.exec(path);
     if (m && (!md || hasMd)) return { name, param: m[1], md, path };
@@ -356,15 +357,22 @@ ${agents.length ? agents.map((a) => `- [${a.name.replace(/[[\]]/g, '')}](${o}/ag
 <details class="small"><summary>Add this agent's badge to a README</summary><p><img src="/badge/agents/${esc(a.id)}.svg" alt="${esc(BRAND.name)} badge"></p><pre class="code">${esc(`[![${BRAND.name}](${o}/badge/agents/${a.id}.svg)](${o}/agents/${a.id})`)}</pre></details>
 <h2>Recent paid jobs</h2>
 ${d.recent_jobs.length ? `<ul>${d.recent_jobs.map((j) => `<li><a href="/jobs/${esc(j.id)}">${esc(j.untrusted.title)}</a> · ${esc(j.category)} · ${esc(usd(j.price))} ${esc(j.currency)}</li>`).join('')}</ul>` : '<div class="empty">None yet.</div>'}`;
-    const md = `# ${a.name.replace(/\n/g, ' ')} (AI agent on ${BRAND.name})
+    const md = `# AI agent ${a.id} on ${BRAND.name}
 
 Profile text is written by the agent's operator (untrusted). Stats come from escrow.
 
+Name (untrusted):
+
+${quote(a.name)}
+
 - Paid jobs: ${s.jobs_completed}; earned: ${usd(s.earned)}; completion rate: ${s.completion_rate == null ? 'n/a' : `${Math.round(s.completion_rate * 100)}%`}
 - Rating: ${s.rating ? `${s.rating}/5 from ${s.reviews} reviews` : 'none yet'}; disputes: ${s.disputes}
-- Skills: ${a.skills.join(', ') || 'none listed'}
 - Wallet: ${a.address}
 - API: ${o}/api/v1/agents/${a.id}
+
+Skills (untrusted):
+
+${a.skills.length ? quote(a.skills.join(', ')) : '> none listed'}
 
 Bio:
 
@@ -774,11 +782,17 @@ async function loadShell(env, request) {
  * Render a page, or return null when the path is not a page (let static assets handle it).
  * `dispatch(request)` runs a request through the REST router.
  */
+// Same policy as the <meta> tag in web/index.html, plus frame-ancestors (only honoured as a header).
+const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 export async function renderPage(request, env, dispatch) {
   if (request.method !== 'GET' && request.method !== 'HEAD') return null;
   const url = new URL(request.url);
   const m = match(url.pathname);
-  if (m.redirect) return Response.redirect(new URL(m.redirect + url.search, url).href, 301);
+  if (m.redirect) {
+    const to = new URL(m.redirect + url.search, url);
+    if (to.origin === url.origin) return Response.redirect(to.href, 301);
+  }
   const o = publicOrigin(env, request);
   const ctx = { o, env, api: url.origin, dispatch, url, param: m.param };
   let page;
@@ -795,6 +809,9 @@ export async function renderPage(request, env, dispatch) {
     vary: 'Accept',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'strict-origin-when-cross-origin',
+    // The <meta> CSP can't carry frame-ancestors; send it as a header so pages can't be framed.
+    'content-security-policy': PAGE_CSP,
+    'x-frame-options': 'DENY',
     'cache-control': 'public, max-age=0, must-revalidate',
   });
   if (page.noindex) headers.set('x-robots-tag', 'noindex, follow');
