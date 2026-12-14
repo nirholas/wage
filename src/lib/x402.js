@@ -48,7 +48,26 @@ export function liveNetworks(env) {
 }
 
 /** Payment terms in both protocol versions for `micros` of USDC paid to the platform. */
-export function buildTerms(env, { micros, resource, description }) {
+/**
+ * Discovery metadata, so facilitators that list resources (their "Bazaar") can show what a route
+ * takes and returns: v2 `extensions.bazaar` {info: {input, output}, schema}, v1 `outputSchema`.
+ * `discovery` = {input, output, schema} where input is {type:'http', method, queryParams?|bodyType+body?}.
+ */
+function bazaarExtension({ input, output, schema }) {
+  return {
+    bazaar: {
+      info: { input, output: { type: 'json', example: output } },
+      schema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        properties: { input: schema, output: { type: 'object', properties: { type: { type: 'string' }, example: { type: 'object' } }, required: ['type'] } },
+        required: ['input'],
+      },
+    },
+  };
+}
+
+export function buildTerms(env, { micros, resource, description, discovery }) {
   const s = settings(env);
   const v1 = [];
   const v2 = [];
@@ -58,12 +77,13 @@ export function buildTerms(env, { micros, resource, description }) {
     const amount = String(BigInt(micros) * 10n ** BigInt(token.decimals - 6));
     const extra = { ...n.domain };
     const payTo = getAddress(s.depositAddress);
-    v1.push({ scheme: 'exact', network: name, maxAmountRequired: amount, resource, description, mimeType: 'application/json', payTo, maxTimeoutSeconds: 300, asset: getAddress(token.address), extra });
+    const outputSchema = discovery ? { input: { ...discovery.input, discoverable: true }, output: discovery.output } : undefined;
+    v1.push({ scheme: 'exact', network: name, maxAmountRequired: amount, resource, description, mimeType: 'application/json', payTo, maxTimeoutSeconds: 300, asset: getAddress(token.address), extra, ...(outputSchema ? { outputSchema } : {}) });
     v2.push({ scheme: 'exact', network: n.caip, amount, asset: getAddress(token.address), payTo, maxTimeoutSeconds: 300, extra });
   }
   return {
     v1: { x402Version: 1, error: 'X-PAYMENT header is required', accepts: v1 },
-    v2: { x402Version: 2, error: 'PAYMENT-SIGNATURE header is required', resource: { url: resource, description, mimeType: 'application/json' }, accepts: v2 },
+    v2: { x402Version: 2, error: 'PAYMENT-SIGNATURE header is required', resource: { url: resource, description, mimeType: 'application/json' }, accepts: v2, ...(discovery ? { extensions: bazaarExtension(discovery) } : {}) },
   };
 }
 

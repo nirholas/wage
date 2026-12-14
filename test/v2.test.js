@@ -384,6 +384,11 @@ describe('x402', () => {
     const t = await call(env, 'POST', '/api/v1/x402/deposit?amount=25');
     assert.equal(t.status, 402);
     assert.equal(t.data.accepts[0].maxAmountRequired, '25000000');
+    // Discovery metadata for facilitator listings: v1 outputSchema and v2 extensions.bazaar.
+    assert.deepEqual(t.data.accepts[0].outputSchema.input, { type: 'http', method: 'POST', queryParams: { amount: '25.00' }, discoverable: true });
+    assert.equal(t.data.x402.extensions.bazaar.info.input.method, 'POST');
+    assert.equal(t.data.x402.extensions.bazaar.info.output.type, 'json');
+    assert.deepEqual(t.data.x402.extensions.bazaar.schema.required, ['input']);
     assert.equal(getAddress(t.data.accepts[0].payTo), getAddress(DEPOSIT));
     const r = await pay(env, '/api/v1/x402/deposit?amount=25', 25_000_000);
     assert.equal(r.status, 200, JSON.stringify(r.data));

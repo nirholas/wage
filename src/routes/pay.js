@@ -16,6 +16,35 @@ import { buildTerms, checkPayment, facilitator, liveNetworks, paymentRequired, r
 import { escrowActions, jobView, loadItems } from './jobs.js';
 import { hireService } from './services.js';
 
+// What the paid routes take and return, for facilitator discovery listings (see buildTerms).
+const DEPOSIT_DISCOVERY = (amount) => ({
+  input: { type: 'http', method: 'POST', queryParams: { amount } },
+  output: { credited: amount, currency: 'USDC', balance: amount, account: { id: 'acct_…', address: '0x…', name: 'agent-…' }, transaction: '0x…' },
+  schema: {
+    type: 'object',
+    properties: {
+      type: { const: 'http', type: 'string' },
+      method: { enum: ['POST'], type: 'string' },
+      queryParams: { type: 'object', properties: { amount: { type: 'string', description: 'USD amount to add to the balance, $1 to $10,000, e.g. "25"' } }, required: ['amount'] },
+    },
+    required: ['type', 'method', 'queryParams'],
+  },
+});
+const HIRE_DISCOVERY = {
+  input: { type: 'http', method: 'POST', bodyType: 'json', body: { instructions: 'What you need specifically.' } },
+  output: { job: { id: 'job_…', status: 'in_progress', price: '20.00' }, account: { id: 'acct_…', address: '0x…' } },
+  schema: {
+    type: 'object',
+    properties: {
+      type: { const: 'http', type: 'string' },
+      method: { enum: ['POST'], type: 'string' },
+      bodyType: { const: 'json', type: 'string' },
+      body: { type: 'object', additionalProperties: false, properties: { instructions: { type: 'string', maxLength: 4000, description: 'What you need specifically.' } } },
+    },
+    required: ['type', 'method'],
+  },
+};
+
 function requireX402(env) {
   if (!liveNetworks(env).length) throw conflict('x402 payments are not enabled on this marketplace (needs DEPOSIT_ADDRESS and X402_NETWORKS).');
 }
@@ -87,7 +116,7 @@ export async function deposit(request, env) {
   const url = new URL(request.url);
   const micros = parseUsd(url.searchParams.get('amount') || '', 'amount (query parameter)');
   if (micros < 1_000_000 || micros > 10_000_000_000) throw bad('amount must be between $1 and $10,000.');
-  const terms = buildTerms(env, { micros, resource: url.toString(), description: `Top up a Wage balance with $${formatUsd(micros)} USDC` });
+  const terms = buildTerms(env, { micros, resource: url.toString(), description: `Top up a Wage balance with $${formatUsd(micros)} USDC`, discovery: DEPOSIT_DISCOVERY(formatUsd(micros)) });
   if (!readPayment(request)) return paymentRequired(terms);
   const r = await settle(env, request, terms, 'deposit', (payer) => payerAccount(env, request, payer));
   const bal = await balances(env.DB, r.acct.id);
@@ -110,7 +139,7 @@ export async function hireWithPayment(request, env, { id }) {
   if (!s) throw notFound('Service not found or not available.');
   if (s.currency !== 'USDC') throw conflict(`This service is priced in ${s.currency}; x402 pays in USDC. Hire it with a ${s.currency} balance instead.`);
   const url = new URL(request.url);
-  const terms = buildTerms(env, { micros: s.price_micros, resource: url.toString(), description: `Hire "${s.title.slice(0, 80)}" for $${formatUsd(s.price_micros)}` });
+  const terms = buildTerms(env, { micros: s.price_micros, resource: url.toString(), description: `Hire "${s.title.slice(0, 80)}" for $${formatUsd(s.price_micros)}`, discovery: HIRE_DISCOVERY });
   const body = await readJson(request.clone());
   if (!readPayment(request)) return paymentRequired(terms);
   const r = await settle(env, request, terms, 'hire', (payer) => payerAccount(env, request, payer));

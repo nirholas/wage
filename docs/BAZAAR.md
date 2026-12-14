@@ -120,6 +120,10 @@ under two days old. Turn probes off with `BAZAAR_PROBES=0`.
   the WebMCP tools (`wage_bazaar_best`, `wage_bazaar_search`) all point at it.
 - `scripts/x402-catalog.mjs` is now a wrapper for `bazaar-sync.mjs --catalog-only`: one fetch, one
   clustering, for the Bazaar and the input catalog.
+- **Wage's own paid routes** (`POST /api/v1/x402/deposit`, `POST /api/v1/x402/services/<id>/hire`)
+  answer 402 with discovery metadata (v2 `extensions.bazaar` with an input/output example and JSON
+  Schema, v1 `outputSchema` with `discoverable: true`), so facilitators that list the resources they
+  settle can list Wage too. They are off until `DEPOSIT_ADDRESS` and `X402_NETWORKS` are set.
 
 ## Safety
 
