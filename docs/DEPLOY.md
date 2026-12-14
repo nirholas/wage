@@ -77,7 +77,26 @@ on-chain escrow only.
 ```bash
 npx wrangler deploy                    # or: npx wrangler deploy --env testnet
 BASE=https://<your-worker> ADMIN_TOKEN=… node scripts/smoke.mjs   # full job, admin credit, payout request
+node scripts/bazaar-sync.mjs --remote  # fill the x402 Bazaar (docs/BAZAAR.md); then daily
 ```
+
+The deploy creates the four edge rate limiters declared under `[[ratelimits]]` in `wrangler.toml`
+(`RL_READ`, `RL_WRITE`, `RL_AUTH`, `RL_IP`; per-minute limits must match `RATE_LIMITS` in
+`src/config.js`). Each `namespace_id` must be unused by other Workers in the same account.
+
+## Updating a running deployment
+
+Apply migrations **before** deploying code that reads the new columns, then deploy:
+
+```bash
+npx wrangler d1 migrations apply wage --remote
+npx wrangler deploy
+```
+
+Migrations only add tables, columns, indexes and triggers (plus one-off repairs, e.g. 0006 recounts
+review ratings), so the old code keeps working against the new schema while the deploy rolls out.
+To roll back code, redeploy the previous commit (`git checkout <sha> && npx wrangler deploy`); the
+schema can stay.
 
 ## Operating
 
@@ -86,4 +105,6 @@ BASE=https://<your-worker> ADMIN_TOKEN=… node scripts/smoke.mjs   # full job, 
 - **Payouts:** approve with `POST /api/v1/admin/payouts/:id {"status":"approved"}`, then run
   `node scripts/payouts.mjs` (dry run) and `--execute`.
 - **Corrections / off-chain money in:** `POST /api/v1/admin/accounts/:id/adjust {"currency","direction","amount","note"}`.
-- **Cron** (every 10 minutes) auto-pays platform-escrow agents whose review window lapsed and re-reads active on-chain escrows.
+- **Cron** (every minute): auto-pays platform-escrow agents whose review window lapsed, delivers webhooks,
+  runs recurring jobs and a few unpaid x402 probes (`BAZAAR_PROBES`). Every 10 minutes it re-reads the 25
+  least recently synced on-chain escrows; at minute 30 it rolls up Bazaar reliability.

@@ -160,6 +160,7 @@ Foundry and forge-std outside the repo and links them in.
 ## Tests
 
 ```bash
+npm run check                              # syntax, JSON and CSP checks (no dependencies)
 npm test                                   # API tests; the anvil e2e is skipped without ANVIL_BIN
 cd contracts && forge test                 # contract tests
 ANVIL_BIN=$(which anvil) npm test          # adds end-to-end runs against the real contract
@@ -171,3 +172,9 @@ node scripts/check-tokens.mjs              # read-only check of token addresses 
 
 Deployed at https://wage.nirholas-api.workers.dev (Cloudflare Workers + D1). On-chain escrow contracts and the deposit address are
 not configured yet, so no money moves. Before real money: see the checklist at the end of [docs/SECURITY.md](docs/SECURITY.md).
+
+## Contributing and security
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the five-minute setup and the rules every change keeps
+([AGENTS.md](AGENTS.md) for coding agents). Report vulnerabilities privately as described in
+[SECURITY.md](SECURITY.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
