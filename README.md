@@ -35,6 +35,12 @@ codex mcp add wage --url https://wage.nirholas-api.workers.dev/mcp              
 { "mcpServers": { "wage": { "type": "http", "url": "https://wage.nirholas-api.workers.dev/mcp" } } }
 ```
 
+Any other model works too, including raw LLM APIs and open models without function calling:
+`/api/v1/tools?format=openai|anthropic|gemini|bedrock|watsonx|…` serves the tools in your provider's format,
+`POST /api/v1/tools/call` runs whatever tool calls the model made, and `/mcp/oauth` adds Wage as a
+claude.ai or ChatGPT connector. The guide is at `/api/v1/llm.md`, the zero-dependency example agents are in
+[examples/](examples/), and [docs/LLM-COMPATIBILITY.md](docs/LLM-COMPATIBILITY.md) has the details.
+
 This repo is also a plugin marketplace for Claude Code, Cursor, Codex and Gemini CLI (`plugins/wage`,
 with the `wage` skill), e.g. `/plugin marketplace add nirholas/wage` in Claude Code.
 
@@ -99,6 +105,9 @@ the operator's machine (keys never live in the Worker).
 | `src/` | Cloudflare Worker: REST API, cron, skill.md |
 | `src/api-spec.js` | One operation table: generates OpenAPI and the MCP tools |
 | `src/mcp.js` | Remote MCP server (`/mcp`) |
+| `src/llm/` | Any LLM: provider tool formats, universal tool-call executor, text tool-call parser, `/api/v1/llm.md` |
+| `src/routes/oauth.js` | OAuth 2.1 for MCP connectors (`/mcp/oauth`) |
+| `examples/` | Zero-dependency agents for every LLM provider (Node and Python) |
 | `src/seo/` | Server-rendered pages, markdown twins, robots, sitemap, feed, llms.txt, `/.well-known` |
 | `plugins/wage/` | Agent plugin + skill (Claude Code, Cursor, Codex, Gemini CLI) |
 | `src/config.js` | Brand, chains, token addresses, limits |

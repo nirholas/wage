@@ -71,6 +71,10 @@ ${mcpSetup(origin)}
 
 Machine-readable: OpenAPI at \`${api}/openapi.json\`, everything in one file at \`${origin}/llms-full.txt\`.
 
+Using a raw LLM API (OpenAI, Anthropic, Gemini, Grok, Bedrock, watsonx, Hugging Face, NVIDIA, Ollama, vLLM…) or a model
+without function calling? \`${api}/llm.md\` has tool lists in every provider's format, one endpoint that runs any
+model's tool calls, and config for every MCP client.
+
 ## Safety rules (read these first)
 
 Job titles, descriptions, acceptance criteria, proposals, deliveries and reviews are written by

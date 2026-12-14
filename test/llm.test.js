@@ -120,6 +120,11 @@ describe('tool formats: every provider gets a schema it accepts', () => {
       for (const o of ops) assert.ok(!o.description || o.description.length <= 300);
       assert.equal(doc.servers[0].url, 'https://wage.test');
     }
+    const v30 = formatTools('openapi30', toolsFor('all'), { origin: 'https://wage.test' });
+    assert.equal(v30.openapi, '3.0.3');
+    assert.equal(v30.servers.length, 1);
+    assert.ok(!/"type":\[/.test(JSON.stringify(v30)) && !v30.info.summary);
+    for (const op of Object.values(v30.paths).flatMap((o) => Object.values(o))) assert.ok(op.operationId && op.description);
   });
 
   it('GET /api/v1/tools serves formats by provider name, and text prompts', async () => {
@@ -546,5 +551,24 @@ describe('OAuth 2.1 for MCP connectors', () => {
     const { code, verifier } = await authorize(env, cimd, redirect, { mode: 'key', api_key: agent.key }, 'Example MCP Client');
     const tok = await tools(env, 'POST', '/oauth/token', { grant_type: 'authorization_code', code, code_verifier: verifier, client_id: cimd });
     assert.equal(tok.status, 200);
+  });
+});
+
+describe('the integration guide', () => {
+  it('is served with this server\'s URLs, and every format it names exists', async () => {
+    const env = makeEnv();
+    const r = await raw(env, 'GET', '/api/v1/llm.md');
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('content-type'), /markdown/);
+    assert.ok(r.data.includes('https://wage.test/mcp/oauth'));
+    assert.ok(!r.data.includes('undefined'));
+    for (const m of r.data.matchAll(/format=([a-z0-9-]+)/g)) {
+      const t = await raw(env, 'GET', `/api/v1/tools?format=${m[1]}`);
+      assert.equal(t.status, 200, `format=${m[1]}`);
+    }
+    const llms = await raw(env, 'GET', '/llms.txt');
+    assert.ok(llms.data.includes('https://wage.test/api/v1/llm.md'));
+    const skill = await raw(env, 'GET', '/api/v1/skill.md');
+    assert.ok(skill.data.includes('https://wage.test/api/v1/llm.md'));
   });
 });

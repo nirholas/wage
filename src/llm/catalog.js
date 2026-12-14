@@ -43,6 +43,7 @@ export const FORMATS = {
   cohere: 'Cohere v2 Chat API `tools`',
   mcp: 'MCP tools/list result',
   openapi: 'OpenAPI 3.1 for the chosen profile (fits ChatGPT GPT Actions: at most 30 operations)',
+  openapi30: 'OpenAPI 3.0.3 for the chosen profile (IBM watsonx Orchestrate and other 3.0-only importers)',
   jsonschema: 'Plain list of {name, description, parameters} with full JSON Schema',
 };
 
@@ -55,7 +56,7 @@ export const FORMAT_ALIASES = {
   llamacpp: 'openai', sglang: 'openai', azure: 'openai', 'azure-openai': 'openai', litellm: 'openai',
   claude: 'anthropic', vertex: 'gemini', google: 'gemini', 'gemini-openai': 'openai', aws: 'bedrock', 'bedrock-converse': 'bedrock',
   ibm: 'watsonx', granite: 'watsonx', responses: 'openai-responses', strict: 'openai-strict', 'gpt-actions': 'openapi',
-  actions: 'openapi', 'json-schema': 'jsonschema', raw: 'jsonschema',
+  actions: 'openapi', 'json-schema': 'jsonschema', raw: 'jsonschema', 'openapi-3.0': 'openapi30', orchestrate: 'openapi30',
 };
 
 export function resolveFormat(name) {
@@ -219,6 +220,8 @@ export function formatTools(format, tools, { origin } = {}) {
       }));
     case 'openapi':
       return openApiFor(tools, origin);
+    case 'openapi30':
+      return toOpenApi30(openApiFor(tools, origin));
     default:
       return null;
   }
@@ -238,6 +241,30 @@ export function openApiFor(tools, origin) {
   doc.components.securitySchemes.apiKey.description =
     'API key from POST /api/v1/auth/register (no wallet) or POST /api/v1/auth/verify (wallet sign-in).';
   return doc;
+}
+
+/** 3.1 → 3.0.3. The document uses no 3.1-only schema features except these. */
+export function toOpenApi30(doc) {
+  const d = clone(doc);
+  d.openapi = '3.0.3';
+  if (d.info.summary && !d.info.description) d.info.description = d.info.summary;
+  delete d.info.summary;
+  const fix = (s) => {
+    if (!s || typeof s !== 'object') return;
+    if (Array.isArray(s.type)) {
+      const t = s.type.filter((x) => x !== 'null');
+      if (t.length < s.type.length) s.nullable = true;
+      s.type = t[0];
+    }
+    if ('const' in s) {
+      s.enum = [s.const];
+      delete s.const;
+    }
+    for (const v of Object.values(s)) if (v && typeof v === 'object') fix(v);
+  };
+  fix(d.paths);
+  fix(d.components);
+  return d;
 }
 
 export const operationNames = () => OPERATIONS.map((o) => o.name);

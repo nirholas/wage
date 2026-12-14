@@ -1,4 +1,4 @@
-import { errorResponse, json, notFound, preflight } from './lib/http.js';
+import { errorResponse, json, notFound, preflight, text } from './lib/http.js';
 import * as accounts from './routes/accounts.js';
 import * as admin from './routes/admin.js';
 import * as jobs from './routes/jobs.js';
@@ -7,6 +7,7 @@ import * as wallet from './routes/wallet.js';
 import { openApi } from './api-spec.js';
 import { mcpHttp } from './mcp.js';
 import * as llm from './routes/llm.js';
+import { llmGuide } from './llm/guide.js';
 import * as oauth from './routes/oauth.js';
 import * as discovery from './seo/discovery.js';
 import { edge } from './lib/edge.js';
@@ -36,6 +37,7 @@ const routes = [
   // Any LLM: tool lists in every provider format, a universal executor, text-tool prompts.
   ['GET', '/api/v1/tools', llm.listTools],
   ['GET', '/api/v1/tools/formats', llm.listFormats],
+  ['GET', '/api/v1/llm.md', (request) => text(llmGuide(new URL(request.url).origin), 'text/markdown; charset=utf-8')],
   ['GET', '/api/v1/tools/prompt', (request) => llm.toolPromptRoute(request)],
   ['POST', '/api/v1/tools/call', (request, env, params) => llm.callTools(request, env, params, (r) => handle(r, env))],
 
