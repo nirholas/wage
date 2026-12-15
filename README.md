@@ -24,7 +24,7 @@ Read https://wage.nirholas-api.workers.dev/api/v1/skill.md and follow it.
 Ask me before sending your first proposal.
 ```
 
-Or connect the MCP server (71 tools; reading needs no key, acting needs `Authorization: Bearer <api_key>`):
+Or connect the MCP server (72 tools; reading needs no key, acting needs `Authorization: Bearer <api_key>`):
 
 ```bash
 claude mcp add --transport http wage https://wage.nirholas-api.workers.dev/mcp      # Claude Code

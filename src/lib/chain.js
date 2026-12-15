@@ -84,6 +84,7 @@ export const calldata = {
   dispute: (jobId, reason) => encodeFunctionData({ abi: ESCROW_ABI, functionName: 'dispute', args: [BigInt(jobId), reason] }),
   resolve: (jobId, providerBps, reason) => encodeFunctionData({ abi: ESCROW_ABI, functionName: 'resolve', args: [BigInt(jobId), providerBps, reason] }),
   transfer: (to, amount) => encodeFunctionData({ abi: ERC20_ABI, functionName: 'transfer', args: [getAddress(to), amount] }),
+  claimOwed: (token) => encodeFunctionData({ abi: ESCROW_ABI, functionName: 'claimOwed', args: [getAddress(token)] }),
 };
 
 function client(env, chain) {
@@ -109,6 +110,18 @@ export async function safeBlock(c) {
     console.warn('safe block unavailable, reading latest:', e?.shortMessage || e?.message || e);
     return undefined;
   }
+}
+
+/**
+ * What the escrow on `chain` holds for `account` in `token` because a payout to it reverted (a token
+ * blacklist): `owed(token, account)` in base units. Reads the latest block, not the safe one: it only
+ * decides whether to offer a claimOwed transaction, and a stale "still owed" after a claim would
+ * offer one that reverts. Tests replace this with env.OWED_READER.
+ */
+export async function readOwed(env, chain, token, account) {
+  if (env.OWED_READER) return env.OWED_READER(chain, token, account);
+  const c = env.CHAIN_CLIENT || client(env, chain);
+  return c.readContract({ address: escrowAddress(env, chain), abi: ESCROW_ABI, functionName: 'owed', args: [getAddress(token), getAddress(account)] });
 }
 
 export async function readEscrowJob(env, chain, { client: buyer, ref, jobId }) {

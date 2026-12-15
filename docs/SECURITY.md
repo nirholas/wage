@@ -37,6 +37,7 @@ channel. This can't be filtered out reliably. What the system does instead:
 - A payout the token refuses (USDC/USDT blacklisted the recipient, or the token is paused) doesn't
   freeze the job: the amount is recorded in `owed(token, recipient)` and everyone else is paid. The
   recipient collects it with `claimOwed(token)`, which only ever pays the address it is owed to.
+  `GET /api/v1/wallet/owed` lists what is owed and returns that transaction.
 - Sperax USDs is rebasing, but contracts are non-rebasing by default, so escrowed USDs stays a
   fixed amount.
 

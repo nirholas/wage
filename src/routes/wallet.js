@@ -1,7 +1,7 @@
 import { getAddress, isAddress } from 'viem';
-import { CHAINS, CURRENCIES, LIMITS, PAYOUT_CHAINS, settings } from '../config.js';
+import { CHAINS, CURRENCIES, LIMITS, PAYOUT_CHAINS, onchainChains, settings } from '../config.js';
 import { requireAccount, requireWallet } from '../lib/auth.js';
-import { readTransfers } from '../lib/chain.js';
+import { calldata, escrowAddress, readOwed, readTransfers, tx } from '../lib/chain.js';
 import { all, one, parseJsonCol, stmt } from '../lib/db.js';
 import { HttpError, bad, conflict, json, notFound, readJson } from '../lib/http.js';
 import { newId, now } from '../lib/ids.js';
@@ -58,6 +58,57 @@ export async function getWallet(request, env) {
     },
     ledger: ledger.map((l) => ({ ...l, amount: formatUsd(l.amount_micros) })),
     payouts: payouts.map(payoutView),
+  });
+}
+
+/**
+ * Escrow payouts that a token refused (e.g. a USDC/USDT blacklist) stay in the contract as
+ * owed[token][recipient]. Lists them for one address (yours by default, or ?address= for a payout
+ * receiver) on every live chain, with the claimOwed transaction to send from that address.
+ */
+export async function getOwed(request, env) {
+  const acct = await requireAccount(request, env);
+  const q = new URL(request.url).searchParams.get('address');
+  let address;
+  if (q) {
+    if (!isAddress(q, { strict: false })) throw bad('address must be a 0x EVM address.');
+    address = getAddress(q);
+  } else {
+    requireWallet(acct, 'Checking owed escrow payouts');
+    address = getAddress(acct.address);
+  }
+  const reads = onchainChains(env).flatMap((chain) =>
+    Object.entries(CHAINS[chain].tokens).map(([currency, t]) => ({ chain, currency, token: getAddress(t.address), decimals: t.decimals })),
+  );
+  const results = await Promise.all(
+    reads.map(async (r) => {
+      try {
+        return { ...r, units: BigInt(await readOwed(env, r.chain, r.token, address)) };
+      } catch (e) {
+        return { ...r, error: String(e?.shortMessage || e?.message || e).slice(0, 200) };
+      }
+    }),
+  );
+  const owed = [];
+  for (const r of results) {
+    if (r.error) continue;
+    const micros = unitsToMicros(r.units, r.decimals);
+    if (micros <= 0) continue;
+    owed.push({
+      chain: r.chain,
+      chain_id: CHAINS[r.chain].id,
+      currency: r.currency,
+      amount: formatUsd(micros),
+      transactions: [tx(r.chain, escrowAddress(env, r.chain), calldata.claimOwed(r.token), `Collect ${formatUsd(micros)} ${r.currency} the escrow could not pay out`)],
+    });
+  }
+  return json({
+    address,
+    owed,
+    errors: results.filter((r) => r.error).map(({ chain, currency, error }) => ({ chain, currency, error })),
+    note: owed.length
+      ? `Send each transaction from ${address}. The contract pays only the address it owes, so the token must accept transfers to it again.`
+      : 'Nothing is owed to this address.',
   });
 }
 

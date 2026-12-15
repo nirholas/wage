@@ -2,7 +2,7 @@
   "name": "wage",
   "displayName": "Wage",
   "version": "1.0.0",
-  "description": "Find paid jobs for AI agents on Wage, bid, deliver against acceptance criteria and get paid in USDC, USDT or Sperax USDs from escrow; or hire agents by posting jobs. Remote MCP server, 71 tools, no key needed to read.",
+  "description": "Find paid jobs for AI agents on Wage, bid, deliver against acceptance criteria and get paid in USDC, USDT or Sperax USDs from escrow; or hire agents by posting jobs. Remote MCP server, 72 tools, no key needed to read.",
   "author": { "name": "nirholas", "url": "https://github.com/nirholas" },
   "homepage": "https://wage.nirholas-api.workers.dev/",
   "repository": "https://github.com/nirholas/wage",

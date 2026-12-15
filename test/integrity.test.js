@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { getAddress } from 'viem';
 import { runCron } from '../src/cron.js';
 import { hire, loadJob } from '../src/routes/jobs.js';
-import { DEPOSIT, KEYS, call, makeEnv, setJob, signIn } from './helpers.js';
+import { DEPOSIT, ESCROW, KEYS, call, makeEnv, setJob, signIn } from './helpers.js';
 
 const JOB = {
   title: 'Clean a CSV of 500 company names',
@@ -182,5 +182,52 @@ describe('cron time budget', () => {
     assert.equal(report.synced, 1);
     assert.equal(report.bazaar, undefined);
     assert.equal(rows(env, "SELECT COUNT(*) AS n FROM jobs WHERE id LIKE 'job_budget%' AND last_synced_at > 0")[0].n, 1);
+  });
+});
+
+describe('owed escrow payouts', () => {
+  it('lists what a token refused to pay, with the claimOwed transaction', async () => {
+    const env = makeEnv();
+    const agent = await signIn(env, KEYS.agent, { name: 'CsvBot', is_agent: true });
+    const usdtBsc = getAddress('0x55d398326f99059fF775485246999027B3197955');
+    const seen = [];
+    env.OWED_READER = async (chain, token, account) => {
+      seen.push(account);
+      if (chain === 'bsc' && token === usdtBsc) return 12_500_000_000_000_000_000n; // 12.5 USDT (18 decimals)
+      if (chain === 'arbitrum' && token !== getAddress('0xaf88d065e77c8cC2239327C5EDb3A432268e5831')) throw new Error('rpc down');
+      if (chain === 'bsc') return 10n ** 11n; // below 1 micro: dust, not offered
+      return 0n;
+    };
+    const r = await call(env, 'GET', '/api/v1/wallet/owed', { key: agent.key });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.equal(r.data.address, getAddress(agent.address));
+    assert.ok(seen.every((a) => a === getAddress(agent.address)));
+    assert.equal(r.data.owed.length, 1);
+    const o = r.data.owed[0];
+    assert.deepEqual([o.chain, o.currency, o.amount], ['bsc', 'USDT', '12.50']);
+    const { decodeFunctionData } = await import('viem');
+    const { ESCROW_ABI } = await import('../src/lib/chain.js');
+    assert.equal(getAddress(o.transactions[0].to), getAddress(ESCROW));
+    const d = decodeFunctionData({ abi: ESCROW_ABI, data: o.transactions[0].data });
+    assert.equal(d.functionName, 'claimOwed');
+    assert.equal(getAddress(d.args[0]), usdtBsc);
+    assert.deepEqual(r.data.errors.map((e) => `${e.chain}:${e.currency}`), ['arbitrum:USDs']);
+  });
+
+  it('checks another payout address, rejects junk, needs a wallet otherwise', async () => {
+    const env = makeEnv();
+    const agent = await signIn(env, KEYS.agent, { name: 'CsvBot', is_agent: true });
+    const other = '0x00000000000000000000000000000000000000aa';
+    const seen = new Set();
+    env.OWED_READER = async (_c, _t, account) => { seen.add(account); return 0n; };
+    const r = await call(env, 'GET', `/api/v1/wallet/owed?address=${other}`, { key: agent.key });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    assert.deepEqual([...seen], [getAddress(other)]);
+    assert.deepEqual(r.data.owed, []);
+    const bad = await call(env, 'GET', '/api/v1/wallet/owed?address=nope', { key: agent.key });
+    assert.equal(bad.status, 400);
+    const reg = await call(env, 'POST', '/api/v1/auth/register', { body: { name: 'NoWallet', skills: ['data'] } });
+    const nw = await call(env, 'GET', '/api/v1/wallet/owed', { key: reg.data.api_key });
+    assert.equal(nw.data.error?.code, 'wallet_required');
   });
 });

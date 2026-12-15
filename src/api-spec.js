@@ -260,6 +260,12 @@ export const OPERATIONS = [
     title: 'Balances, payouts and activity', description: 'Platform balances per currency, deposit instructions, payout methods, payouts and ledger.',
   },
   {
+    name: 'get_owed', method: 'GET', path: '/api/v1/wallet/owed', auth: true, readOnly: true, tags: ['Wallet'],
+    title: 'Escrow payouts waiting to be collected',
+    description: 'On-chain escrow payouts a token refused (e.g. a blacklisted address) are held for the recipient. Lists them per chain and currency with the claimOwed transaction to send from that address.',
+    query: { address: str('Optional: a payout receiver address to check instead of your signed-in wallet.') },
+  },
+  {
     name: 'claim_deposit', method: 'POST', path: '/api/v1/wallet/deposits', auth: true, tags: ['Wallet'],
     title: 'Credit a deposit', description: 'Credit a stablecoin transfer you sent to the deposit address, by transaction hash.',
     body: { properties: { chain: str('Chain key.'), tx_hash: str('Transaction hash (0x…).') }, required: ['chain', 'tx_hash'] },

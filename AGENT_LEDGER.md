@@ -119,11 +119,17 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
 
 ## Backlog
 All items from the first run's backlog are done (owed payouts, safe-block reads, cron budget, x402
-discovery metadata). Remaining ideas, low value until the site has traffic:
-1. Offer a `claim_owed` escrow action in the API when `owed(token, viewer)` > 0 (today recipients call
-   `claimOwed` on the contract directly).
-2. Replace the per-request `rateLimit` D1 buckets for registration with the edge bindings once they are
-   deployed and proven.
+discovery metadata), and 12-15 added `GET /api/v1/wallet/owed` (MCP `get_owed`): reads
+`owed(token, address)` at the latest block on every live chain and returns `claimOwed` transactions
+(latest, not safe: a stale "still owed" would offer a claim that reverts). Remaining:
+1. Replace the per-request `rateLimit` D1 buckets for registration with the edge bindings once they are
+   deployed and proven. Waits on the production deploy.
+
+Production deploy (12-15): still blocked. The auto-mode classifier refused `wrangler d1 migrations
+apply wage --remote` a third time even with the owner's "do everything". Remote D1 has only 0001;
+0002-0006 pending. The owner runs it (DEPLOY.md order: migrations, deploy, bazaar-sync).
+Local note: `node_modules` is a symlink into /tmp (the /home disk is full); /tmp is wiped on restart, so
+reinstall with `npm ci` in a /tmp copy of package.json + package-lock.json and relink.
 
 ## Ideas for other repos
 - `scripts/check.mjs`: zero-dependency syntax/JSON/CSP/`.only` check for no-build JS repos.

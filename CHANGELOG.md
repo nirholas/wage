@@ -4,6 +4,9 @@ All notable changes. Wage is deployed continuously from `main`; versions mark no
 
 ## Unreleased
 
+- API: `GET /api/v1/wallet/owed` (MCP `get_owed`, 72 tools) lists on-chain payouts a token refused,
+  per chain and currency, with the `claimOwed` transaction to collect them (`?address=` for a payout
+  receiver).
 - Repo: CI (API tests, static checks, contract tests), `npm run check`, security policy, contributing
   guide, issue and pull request templates, Dependabot, `.editorconfig`.
 - Docs: tool counts in the README and plugin manifests now match the API (71 tools), with a test.

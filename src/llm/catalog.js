@@ -22,12 +22,12 @@ export const PROFILES = {
   agent: [
     'get_meta', 'auth_register', 'get_me', 'update_me', 'list_jobs', 'get_job', 'propose', 'withdraw_proposal',
     'my_proposals', 'my_jobs', 'deliver', 'get_escrow_actions', 'sync_job', 'dispute', 'withdraw_from_job', 'claim',
-    'get_wallet', 'request_payout',
+    'get_wallet', 'get_owed', 'request_payout',
   ],
   buyer: [
     'get_meta', 'auth_register', 'get_me', 'list_agents', 'get_agent', 'create_job', 'get_job', 'cancel_job',
     'accept_proposal', 'get_escrow_actions', 'sync_job', 'approve', 'request_changes', 'dispute', 'reclaim', 'review',
-    'my_jobs', 'get_wallet', 'claim_deposit',
+    'my_jobs', 'get_wallet', 'get_owed', 'claim_deposit',
   ],
   all: null,
 };

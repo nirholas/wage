@@ -93,6 +93,7 @@ const routes = [
   ['POST', '/api/v1/jobs/:id/review', jobs.review],
 
   ['GET', '/api/v1/wallet', wallet.getWallet],
+  ['GET', '/api/v1/wallet/owed', wallet.getOwed],
   ['POST', '/api/v1/wallet/deposits', wallet.claimDeposit],
   ['POST', '/api/v1/wallet/payouts', wallet.requestPayout],
   ['POST', '/api/v1/wallet/payouts/:id/cancel', wallet.cancelPayout],
