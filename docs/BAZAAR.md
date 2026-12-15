@@ -26,7 +26,7 @@ D1 intel_kv.bazaar_reliability ◀──(cron, hourly at :30)── x402_health
 
 ```bash
 node scripts/bazaar-sync.mjs --remote                    # production D1 (needs wrangler login / CLOUDFLARE_API_TOKEN)
-node scripts/bazaar-sync.mjs --remote --budget 90000     # D1 free plan: stay under the daily write quota
+node scripts/bazaar-sync.mjs --remote --budget 70000     # D1 free plan: leaves room for probes + app writes
 node scripts/bazaar-sync.mjs --local                     # wrangler dev's local D1
 node scripts/bazaar-sync.mjs --sqlite /tmp/bazaar.db     # a plain SQLite file (migrations applied for you)
 node scripts/bazaar-sync.mjs --out /tmp/sql              # write the SQL only
@@ -40,7 +40,7 @@ every row. A second run against unchanged data writes one row (the snapshot fact
 Run it daily. Cron on the Oracle VM, for example:
 
 ```
-17 4 * * * cd /opt/wage && CLOUDFLARE_API_TOKEN=… node scripts/bazaar-sync.mjs --remote --budget 90000 >> /var/log/wage-bazaar.log 2>&1
+17 4 * * * cd /opt/wage && CLOUDFLARE_API_TOKEN=… node scripts/bazaar-sync.mjs --remote --budget 70000 >> /var/log/wage-bazaar.log 2>&1
 ```
 
 ## What it costs on D1
@@ -52,9 +52,11 @@ Run it daily. Cron on the Oracle VM, for example:
 | Probes | ~2 per probe | `BAZAAR_PROBES=6` → ~8,600 probes, ~17,000 rows a day |
 | Reliability roll-up | 24 | one row an hour |
 
-The D1 free plan allows 100,000 rows written a day. With `--budget 90000` the first load takes about
-five daily runs; the most used listings go first, pages show "N listings still loading" until it
-finishes, and every later run is small. On Workers Paid (50 million rows a month) run it without a
+The D1 free plan allows 100,000 rows written a day, shared by everything: the probes take ~17,000 and
+the app needs the rest for sign-ups, bids and payments. Past the cap every write fails until the day
+resets, so keep the sync at `--budget 70000`. The first load then takes about six daily runs; the
+most used listings go first, pages show "N listings still loading" until it finishes, and every
+later run is small. On Workers Paid (50 million rows a month) run it without a
 budget. Reads: search uses the FTS5 index; the provider and arbitrage lists scan at most ~6,000 rows
 and are edge-cached for 60 seconds.
 

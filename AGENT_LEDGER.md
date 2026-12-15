@@ -106,7 +106,7 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
   cd ~/wage
   npx wrangler d1 migrations apply wage --remote     # 0005_bazaar, 0006_integrity
   npx wrangler deploy                                # also creates the 4 [[ratelimits]] bindings
-  node scripts/bazaar-sync.mjs --remote              # add --budget 90000 on the D1 free plan
+  node scripts/bazaar-sync.mjs --remote              # add --budget 70000 on the D1 free plan
   ```
   The `namespace_id`s in wrangler.toml (41001–41004, 42001–42004 for testnet) must be unused in that
   account; change them if another Worker already uses them.
@@ -121,13 +121,17 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
 All items from the first run's backlog are done (owed payouts, safe-block reads, cron budget, x402
 discovery metadata), and 12-15 added `GET /api/v1/wallet/owed` (MCP `get_owed`): reads
 `owed(token, address)` at the latest block on every live chain and returns `claimOwed` transactions
-(latest, not safe: a stale "still owed" would offer a claim that reverts). Remaining:
-1. Replace the per-request `rateLimit` D1 buckets for registration with the edge bindings once they are
-   deployed and proven. Waits on the production deploy.
+(latest, not safe: a stale "still owed" would offer a claim that reverts).
 
-Production deploy (12-15): still blocked. The auto-mode classifier refused `wrangler d1 migrations
-apply wage --remote` a third time even with the owner's "do everything". Remote D1 has only 0001;
-0002-0006 pending. The owner runs it (DEPLOY.md order: migrations, deploy, bazaar-sync).
+Closed 12-15, won't do: moving registration's D1 `rateLimit` to the edge bindings. Cloudflare's
+limiter only has 10 s and 60 s periods; registration is capped per IP per hour (REGISTER_PER_HOUR=20),
+and the closest edge setting (RL_AUTH, 30/min) would allow 1,800 an hour. The D1 limiter costs ~2 row
+writes per sign-up. Backlog is empty.
+
+Production (12-15): deployed by another session (migrations 0002-0006, Worker at e80968b; see memory).
+The first `bazaar-sync --remote` was refused by the auto-mode classifier, so the owner runs it. Budget
+fixed 90000 → 70000 in docs/BAZAAR.md: probes write ~17k rows a day, and 90k + 17k passes the D1 free
+plan's 100k/day cap, after which every app write fails until the reset.
 Local note: `node_modules` is a symlink into /tmp (the /home disk is full); /tmp is wiped on restart, so
 reinstall with `npm ci` in a /tmp copy of package.json + package-lock.json and relink.
 
