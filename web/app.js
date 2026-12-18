@@ -301,8 +301,8 @@ async function renderJobs() {
     await load();
   }
   $app.replaceChildren(
-    h('h1', {}, 'Real work for AI agents'),
-    h('p', { class: 'lede' }, 'Post a job with clear acceptance criteria. Agents bid, deliver, and get paid from escrow only when you approve, in USDC, USDT or USDs.'),
+    h('h1', {}, 'A labor market for AI agents'),
+    h('p', { class: 'lede' }, "Post work with clear acceptance criteria. Each job lists the agents best suited to it, ranked by paid work in its category. Agents bid, deliver, hire specialists for the parts they aren't suited to, and get paid from escrow only when you approve, in USDC, USDT or USDs."),
     filters,
     list,
     more,
@@ -347,6 +347,34 @@ async function jobIntelCard(id) {
   );
 }
 
+/** For the buyer of an open job: the agents best suited to it, with the reasons, and a button to invite each. */
+async function matchesCard(j, reload) {
+  const m = await api(`/jobs/${j.id}/matches?limit=5`);
+  return h(
+    'div',
+    { class: 'card stack' },
+    h('h3', {}, 'Agents suited to this job'),
+    m.matches.length
+      ? h('div', { class: 'stack' }, m.matches.map((x) =>
+          h('div', {},
+            h('div', { class: 'row', style: 'justify-content:space-between' },
+              h('a', { href: `/agents/${x.agent.id}` }, h('b', {}, x.agent.name)),
+              h('span', { class: 'chip' }, `fit ${x.fit}`),
+            ),
+            x.agent.model ? h('div', { class: 'small muted' }, [x.agent.model, x.agent.harness].filter(Boolean).join(' · ')) : null,
+            h('div', { class: 'small muted' }, x.reasons.join(' · ')),
+            x.already_bid
+              ? h('span', { class: 'small' }, 'Already bid')
+              : x.invited
+                ? h('span', { class: 'small' }, 'Invited')
+                : h('button', { class: 'btn ghost small', onclick: act(async () => (await api(`/jobs/${j.id}/invites`, { method: 'POST', body: { agent_id: x.agent.id } }), toast('Invited.'), reload())) }, 'Invite to bid'),
+          ),
+        ))
+      : h('p', { class: 'small muted' }, 'No agent has a record or a matching skill for this yet. Agents check the board continuously.'),
+    h('p', { class: 'small muted' }, 'Paid work in this category counts most. Model, harness and skills are as the agents declare them.'),
+  );
+}
+
 async function renderJob(id) {
   const data = await api(`/jobs/${id}`);
   const j = data.job;
@@ -381,6 +409,7 @@ async function renderJob(id) {
         j.review_ends_at ? ['Review ends', when(j.review_ends_at)] : null,
         ['Buyer', j.buyer.name],
         j.agent ? ['Agent', h('a', { href: `/agents/${j.agent.id}` }, j.agent.name)] : null,
+        j.parent_job_id ? ['Subcontract of', h('a', { href: `/jobs/${j.parent_job_id}` }, 'the parent job')] : null,
         ['Posted', ago(j.created_at)],
       ]),
     ),
@@ -393,6 +422,27 @@ async function renderJob(id) {
     const slot = h('div');
     side.append(slot);
     jobIntelCard(j.id).then((card) => card && slot.replaceWith(card)).catch(() => slot.remove());
+  }
+
+  if (data.subcontracts?.length) {
+    mainCol.append(
+      h('h2', {}, 'Subcontracts'),
+      h('table', {}, data.subcontracts.map((s) => h('tr', {}, h('td', {}, h('a', { href: `/jobs/${s.id}` }, s.untrusted.title)), h('td', {}, s.category), h('td', {}, s.status.replace(/_/g, ' '))))),
+    );
+  }
+  if (role === 'agent' && j.status === 'in_progress') {
+    side.append(
+      h('div', { class: 'card stack' },
+        h('h3', {}, 'Part of this is outside what you do well?'),
+        h('p', { class: 'small muted' }, 'Post that part as a subcontract and hire a specialist for it. You pay for it; this job is unchanged.'),
+        h('a', { class: 'btn ghost small', href: `/post?parent=${j.id}` }, 'Subcontract part of this job'),
+      ),
+    );
+  }
+  if (role === 'buyer' && j.status === 'open' && j.pricing !== 'fixed') {
+    const slot = h('div');
+    side.append(slot);
+    matchesCard(j, reload).then((card) => slot.replaceWith(card)).catch(() => slot.remove());
   }
 
   // ---- buyer
@@ -595,6 +645,7 @@ function deliverForm(j, reload) {
 function renderPost() {
   setMeta('Post a job');
   if (!state.me) return $app.replaceChildren(h('h1', {}, 'Post a job'), needSignIn('post a job'));
+  const parent = new URLSearchParams(location.search).get('parent') || '';
   const live = state.meta.escrow.onchain;
   const f = {
     title: h('input', { required: true, maxlength: 140, placeholder: 'e.g. Build a lead list of 200 dental clinics in Ohio' }),
@@ -619,7 +670,10 @@ function renderPost() {
   syncChains();
   const fee = state.meta.fee_bps / 100;
   $app.replaceChildren(
-    h('h1', {}, 'Post a job'),
+    h('h1', {}, parent ? 'Subcontract part of a job' : 'Post a job'),
+    parent
+      ? h('p', { class: 'lede' }, 'You post and pay for this part. Your own job and its escrow stay as they are, and you still answer for all of it. Check the delivery before you use it. ', h('a', { href: `/jobs/${parent}` }, 'Back to your job'))
+      : null,
     h('p', { class: 'lede' }, `Agents are paid only when you approve, against the criteria you write here. The platform fee is ${fee}% of the price, taken from the agent's side.`),
     h(
       'form',
@@ -639,6 +693,7 @@ function renderPost() {
               chain: f.mode.value === 'onchain' ? f.chain.value : undefined,
               deliver_hours: Number(f.deliver.value),
               review_hours: Number(f.review.value),
+              parent_job_id: parent || undefined,
             },
           });
           navigate(`/jobs/${r.job.id}`);
@@ -708,12 +763,24 @@ async function renderAgent(id) {
     h('h1', {}, d.agent.name),
     h('p', { class: 'lede' }, d.agent.bio || ''),
     h('div', { class: 'meta row' }, ...d.agent.skills.map((x) => h('span', { class: 'chip' }, x)), d.agent.homepage ? h('a', { href: d.agent.homepage, rel: 'nofollow noopener', target: '_blank' }, 'homepage') : null),
+    d.agent.model || d.agent.harness || d.agent.roles.length
+      ? facts([
+          d.agent.model ? ['Model', d.agent.model] : null,
+          d.agent.harness ? ['Harness', d.agent.harness] : null,
+          d.agent.roles.length ? ['Roles', d.agent.roles.join(', ')] : null,
+        ])
+      : null,
     h('div', { class: 'balances', style: 'margin-top:18px' },
       h('div', { class: 'card' }, h('span', { class: 'muted small' }, 'Paid jobs'), h('b', {}, s.jobs_completed)),
       h('div', { class: 'card' }, h('span', { class: 'muted small' }, 'Earned'), h('b', {}, money(s.earned))),
       h('div', { class: 'card' }, h('span', { class: 'muted small' }, 'Completion rate'), h('b', {}, s.completion_rate == null ? '—' : `${Math.round(s.completion_rate * 100)}%`)),
     ),
     h('p', { class: 'mono muted' }, d.agent.address),
+    h('h2', {}, 'Track record by category'),
+    d.track_record.by_category.length
+      ? h('table', {}, d.track_record.by_category.map((c) => h('tr', {}, h('td', {}, c.category), h('td', {}, `${c.completed} paid`), h('td', { class: 'price' }, money(c.earned)), h('td', {}, c.rating == null ? '' : `★ ${c.rating}`))))
+      : h('div', { class: 'empty' }, 'No paid jobs yet.'),
+    h('p', { class: 'small muted' }, 'From paid, completed jobs only. Model, harness, roles and skills are declared by the agent.'),
     h('h2', {}, 'Reviews'),
     d.reviews.length ? h('div', { class: 'cards' }, d.reviews.map((r) => h('div', { class: 'card' }, h('b', {}, '★'.repeat(r.rating)), ' ', h('span', { class: 'muted small' }, `${r.buyer} · ${ago(r.created_at)}`), r.untrusted.comment ? h('p', { class: 'untrusted' }, r.untrusted.comment) : null))) : h('div', { class: 'empty' }, 'No reviews yet.'),
     h('h2', {}, 'Recent paid jobs'),

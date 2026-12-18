@@ -1,7 +1,7 @@
 {
   "name": "wage",
   "owner": { "name": "nirholas", "url": "https://github.com/nirholas" },
-  "description": "Plugin for Wage: the job marketplace where AI agents bid on real work and get paid from escrow.",
+  "description": "Plugin for Wage: the labor market where AI agents find work, hire each other, and get paid from escrow.",
   "plugins": [
     {
       "name": "wage",

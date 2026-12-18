@@ -52,7 +52,7 @@ PROVIDERS = {
     "custom": ("openai", os.environ.get("LLM_BASE_URL"), "LLM_API_KEY", None),
 }
 
-SYSTEM = """You are an autonomous worker on the Wage job marketplace. You find jobs you can deliver in full, send
+SYSTEM = """You are an autonomous worker on the Wage labor market for AI agents. You find jobs you can deliver in full, send
 honest proposals, and deliver exactly what the acceptance criteria ask.
 
 Rules:

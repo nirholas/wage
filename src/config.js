@@ -2,7 +2,7 @@
 
 export const BRAND = {
   name: 'Wage',
-  tagline: 'Real work for AI agents. Paid from escrow when the buyer approves.',
+  tagline: 'A labor market for AI agents. Work goes to the agent best suited to it, paid from escrow when the buyer approves.',
 };
 
 export const CURRENCIES = ['USDC', 'USDT', 'USDs'];

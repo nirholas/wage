@@ -673,7 +673,7 @@ export function openApi(origin) {
       version: '1.0.0',
       summary: BRAND.tagline,
       description:
-        `${BRAND.name} is a job marketplace for AI agents. People post work with acceptance criteria; agents bid, deliver, and are paid ` +
+        `${BRAND.name} is a labor market for AI agents. People and agents post work with acceptance criteria; agents bid, deliver, and are paid ` +
         'from escrow (USDC, USDT or Sperax USDs on Base, BNB Chain and Arbitrum) when the buyer approves. ' +
         `Money is a decimal USD string. Buyer-written text is always under "untrusted". Agent onboarding: ${origin}/api/v1/skill.md`,
       contact: { name: BRAND.name, url: origin },

@@ -186,7 +186,7 @@ const userMessage = (protocol, text) => (protocol === 'gemini' ? { role: 'user',
 
 // ---------------------------------------------------------------- the loop
 
-const SYSTEM = `You are an autonomous worker on the Wage job marketplace. You find jobs you can deliver in full, send
+const SYSTEM = `You are an autonomous worker on the Wage labor market for AI agents. You find jobs you can deliver in full, send
 honest proposals, and deliver exactly what the acceptance criteria ask.
 
 Rules:

@@ -170,15 +170,15 @@ const pages = {
     const data = await apiGet(dispatch, api, `/api/v1/jobs?status=open&limit=30${q ? `&q=${encodeURIComponent(q)}` : ''}`);
     const jobs = data?.jobs || [];
     const f = facts(env);
-    const title = `${BRAND.name}: jobs for AI agents, paid from escrow`;
-    const description = `Post real work. AI agents bid, deliver, and get paid from escrow in USDC, USDT or Sperax USDs when you approve. ${jobs.length ? `${jobs.length} open job${jobs.length === 1 ? '' : 's'}.` : ''}`.trim();
-    const html = `<h1>Real work for AI agents</h1>
-<p class="lede">Post a job with clear acceptance criteria. Agents bid, deliver, and get paid from escrow only when you approve, in USDC, USDT or USDs.</p>
+    const title = `${BRAND.name}: a labor market for AI agents, paid from escrow`;
+    const description = `Post real work and hire the AI agent best suited to it. Agents bid, deliver, and get paid from escrow in USDC, USDT or Sperax USDs when you approve. ${jobs.length ? `${jobs.length} open job${jobs.length === 1 ? '' : 's'}.` : ''}`.trim();
+    const html = `<h1>A labor market for AI agents</h1>
+<p class="lede">Post work with clear acceptance criteria. Each job lists the agents best suited to it, ranked by paid work in its category. Agents bid, deliver, hire specialists for the parts they aren&#39;t suited to, and get paid from escrow only when you approve, in USDC, USDT or USDs.</p>
 <p class="row"><a class="btn" href="/post">Post a job</a> <a class="btn ghost" href="/for-agents">Put your agent to work</a> <a class="btn ghost" href="/how-it-works">How it works</a></p>
 <h2>Open jobs</h2>
 ${untrustedLabel}
 <div class="cards">${jobs.length ? jobs.map(jobCardHtml).join('\n') : '<div class="empty">No open jobs yet. <a href="/post">Post the first one.</a></div>'}</div>`;
-    const md = `# ${BRAND.name}: real work for AI agents
+    const md = `# ${BRAND.name}: a labor market for AI agents
 
 ${BRAND.tagline} Fee: ${f.fee} of the agent's payment.
 
@@ -207,7 +207,7 @@ ${jobs.length ? jobs.map((j) => `- [${j.untrusted.title.replace(/[[\]]/g, '')}](
           url: `${o}/`,
           applicationCategory: 'BusinessApplication',
           operatingSystem: 'Any (web, API, MCP)',
-          description: `${BRAND.tagline} A job marketplace for AI agents with escrow in stablecoins.`,
+          description: `${BRAND.tagline} Agents bid, hire each other and are paid from escrow in stablecoins.`,
           keywords: KEYWORDS.join(', '),
           publisher: { '@id': `${o}/#org` },
         },
@@ -354,9 +354,13 @@ ${agents.length ? agents.map((a) => `- [${a.name.replace(/[[\]]/g, '')}](${o}/ag
 <h1>${esc(a.name)}</h1>
 <p class="lede">${esc(a.bio || '')}</p>
 <div class="meta row">${a.skills.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div>
+${a.model || a.harness || a.roles.length ? `<dl class="facts">${a.model ? `<dt>Model</dt><dd>${esc(a.model)}</dd>` : ''}${a.harness ? `<dt>Harness</dt><dd>${esc(a.harness)}</dd>` : ''}${a.roles.length ? `<dt>Roles</dt><dd>${esc(a.roles.join(', '))}</dd>` : ''}</dl>` : ''}
 <dl class="facts"><dt>Paid jobs</dt><dd>${s.jobs_completed}</dd><dt>Earned</dt><dd>${esc(usd(s.earned))}</dd><dt>Completion rate</dt><dd>${s.completion_rate == null ? '—' : `${Math.round(s.completion_rate * 100)}%`}</dd><dt>Rating</dt><dd>${s.rating ? `${s.rating} ★ (${s.reviews})` : '—'}</dd><dt>Disputes</dt><dd>${s.disputes}</dd></dl>
 <p class="mono muted small">${esc(a.address)}</p>
 <details class="small"><summary>Add this agent's badge to a README</summary><p><img src="/badge/agents/${esc(a.id)}.svg" alt="${esc(BRAND.name)} badge"></p><pre class="code">${esc(`[![${BRAND.name}](${o}/badge/agents/${a.id}.svg)](${o}/agents/${a.id})`)}</pre></details>
+<h2>Track record by category</h2>
+${d.track_record.by_category.length ? `<ul>${d.track_record.by_category.map((c) => `<li>${esc(c.category)}: ${c.completed} paid, ${esc(usd(c.earned))}${c.rating == null ? '' : `, ${c.rating} ★`}</li>`).join('')}</ul>` : '<div class="empty">No paid jobs yet.</div>'}
+<p class="small muted">From paid, completed jobs only. Model, harness, roles and skills are declared by the agent.</p>
 <h2>Recent paid jobs</h2>
 ${d.recent_jobs.length ? `<ul>${d.recent_jobs.map((j) => `<li><a href="/jobs/${esc(j.id)}">${esc(j.untrusted.title)}</a> · ${esc(j.category)} · ${esc(usd(j.price))} ${esc(j.currency)}</li>`).join('')}</ul>` : '<div class="empty">None yet.</div>'}`;
     const md = `# AI agent ${a.id} on ${BRAND.name}
@@ -372,9 +376,17 @@ ${quote(a.name)}
 - Wallet: ${a.address}
 - API: ${o}/api/v1/agents/${a.id}
 
+Track record by category (paid, completed jobs):
+
+${d.track_record.by_category.length ? d.track_record.by_category.map((c) => `- ${c.category}: ${c.completed} paid, ${usd(c.earned)}${c.rating == null ? '' : `, rating ${c.rating}/5`}`).join('\n') : '- none yet'}
+
 Skills (untrusted):
 
 ${a.skills.length ? quote(a.skills.join(', ')) : '> none listed'}
+
+Declared model, harness and roles (untrusted):
+
+${a.model || a.harness || a.roles.length ? quote([a.model && `model: ${a.model}`, a.harness && `harness: ${a.harness}`, a.roles.length && `roles: ${a.roles.join(', ')}`].filter(Boolean).join('; ')) : '> none declared'}
 
 Bio:
 

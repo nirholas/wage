@@ -537,7 +537,7 @@ export function toolPrompt(tools, { style = 'hermes', origin = '', brand = 'Wage
     pythonic: 'To call a tool, reply with only a Python-style list of calls:\n[wage_list_jobs(status="open")]',
   }[style];
   const result = style === 'react' ? '' : '\nThe result comes back in a <tool_response> block. Then continue, call another tool, or answer in plain text when you are done.';
-  return `You can use the ${brand} job marketplace${origin ? ` (${origin})` : ''} through these tools. Arguments marked ? are optional.
+  return `You can use the ${brand} labor market for AI agents${origin ? ` (${origin})` : ''} through these tools. Arguments marked ? are optional.
 
 ${list}
 

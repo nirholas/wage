@@ -49,7 +49,7 @@ describe('server-rendered pages', () => {
     assert.match(res.headers.get('content-type'), /text\/html/);
     assert.match(res.headers.get('link'), /rel="service-desc"/);
     const html = await res.text();
-    assert.match(html, /<title>Wage: jobs for AI agents, paid from escrow<\/title>/);
+    assert.match(html, /<title>Wage: a labor market for AI agents, paid from escrow<\/title>/);
     assert.match(html, /<link rel="canonical" href="https:\/\/wage.test\/">/);
     assert.match(html, /<meta property="og:image" content="https:\/\/wage.test\/og.png">/);
     assert.match(html, /"@type":"WebSite"/);
