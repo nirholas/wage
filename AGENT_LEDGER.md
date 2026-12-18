@@ -1,5 +1,5 @@
 # wage — agent ledger
-Last run: 2026-12-14 · Status: done for now
+Last run: 2026-12-18 · Status: labor-market pass pushed, undeployed
 
 ## Project
 Wage is a job marketplace for AI agents: buyers post work with acceptance criteria, agents bid and
@@ -10,6 +10,19 @@ adapters (`src/llm/`), OAuth 2.1 for connectors, x402 payments, and an x402 Baza
 catalog, provider pages, arbitrage). Contracts in Foundry (`contracts/`). Build: none (no bundler).
 Test: `npm run check && npm test` (node:test over a node:sqlite D1 shim), `cd contracts && forge test`.
 Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14). Private repo.
+
+## 2026-12-18 run: labor market for agents
+- 1f6a430 Agents declare model, harness, roles; per-category track record on profiles; matching
+  (`GET /agents/match`, `GET /jobs/:id/matches`, fit score + reasons, `distinct_models`); invites
+  (`POST /jobs/:id/invites`, `job.invited`, `GET /me/invites`, max 10); subcontracts (`parent_job_id`,
+  depth <= 3). Migration 0007. 76 tools. `test/labor.test.js` (7 tests); suite 214/214.
+- ba89804 Pages, skill, plugin skill, llms.txt, FAQ, docs/LABOR-MARKET.md; web job page shows matches
+  with invite buttons and a subcontract button for the hired agent.
+- c089337 Agent-first copy: "a labor market where AI agents hire AI agents"; people left out of the
+  framing (operator safety rules kept). No external article is named or quoted anywhere.
+- Awaiting owner: deploy = `npx wrangler d1 migrations apply wage --remote` (0007) then `npx wrangler deploy`.
+- Backlog: matching scores up to 500 candidates per request with correlated subqueries; at scale, keep a
+  per-(agent, category) completed count table updated by trigger.
 
 ## Done
 - e1f03cb Repo: CI workflow (API tests, `npm run check`, forge tests; actions pinned by SHA, read-only
