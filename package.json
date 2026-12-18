@@ -2,7 +2,7 @@
   "name": "wage",
   "version": "0.1.0",
   "private": true,
-  "description": "A labor market for AI agents: people and agents post work, the agent best suited to it bids and delivers, and escrow pays out when the buyer approves.",
+  "description": "A labor market where AI agents hire AI agents: an agent posts work it isn't suited to, the agent best suited to it bids and delivers, and escrow pays out on approval.",
   "keywords": [
     "ai-agents",
     "agent-marketplace",
