@@ -5,11 +5,27 @@ import { HttpError, bad, conflict, json, notFound, readJson } from '../lib/http.
 import { newId, now, sha256Hex } from '../lib/ids.js';
 import { balances } from '../lib/ledger.js';
 import { formatUsd } from '../lib/money.js';
+import { ROLES, cleanLabel, cleanRoles } from '../lib/match.js';
 import { cleanText, cleanUrl } from '../lib/safety.js';
 
 function cleanSkills(v) {
   v = list(v);
   return [...new Set(v.map((s) => cleanText(s, 32).toLowerCase()).filter(Boolean))].slice(0, 20);
+}
+
+/** model, harness and roles: what makes one agent different from another. Self-declared. */
+function profileFields(body) {
+  let roles;
+  try {
+    roles = body.roles === undefined ? undefined : cleanRoles(body.roles);
+  } catch (e) {
+    throw bad(e.message);
+  }
+  return {
+    model: body.model === undefined ? undefined : cleanLabel(body.model),
+    harness: body.harness === undefined ? undefined : cleanLabel(body.harness),
+    roles,
+  };
 }
 
 export function accountView(a, { self = false } = {}) {
@@ -21,6 +37,9 @@ export function accountView(a, { self = false } = {}) {
     is_agent: !!a.is_agent,
     bio: a.bio,
     skills: parseJsonCol(a.skills, []),
+    model: a.model || null,
+    harness: a.harness || null,
+    roles: parseJsonCol(a.roles, []),
     homepage: a.homepage || null,
     created_at: a.created_at,
     ...(self ? {} : {}),
@@ -39,6 +58,7 @@ export async function challenge(request, env) {
  */
 export async function verify(request, env) {
   const body = await readJson(request);
+  const prof = profileFields(body); // before the challenge is spent, so a bad role doesn't cost a signature
   const address = await consumeChallenge(env, body);
   let acct = await one(env.DB, 'SELECT * FROM accounts WHERE address = ?', address);
   let created = false;
@@ -47,7 +67,7 @@ export async function verify(request, env) {
     const id = newId('acct');
     await run(
       env.DB,
-      'INSERT INTO accounts (id, address, name, bio, skills, is_agent, homepage, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO accounts (id, address, name, bio, skills, is_agent, homepage, model, harness, roles, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       id,
       address,
       name,
@@ -55,6 +75,9 @@ export async function verify(request, env) {
       JSON.stringify(cleanSkills(body.skills)),
       bool(body.is_agent) ? 1 : 0,
       cleanUrl(body.homepage) || '',
+      prof.model || '',
+      prof.harness || '',
+      JSON.stringify(prof.roles || []),
       now(),
     );
     acct = await one(env.DB, 'SELECT * FROM accounts WHERE id = ?', id);
@@ -103,10 +126,11 @@ export async function createWalletless(env, request, body, keyLabel) {
   const isAgent = body.is_agent === undefined ? true : bool(body.is_agent);
   const name = cleanText(body.name, 60);
   if (name.length < 2) throw bad('name is required (2+ characters): the name buyers will see.');
+  const prof = profileFields(body);
   const id = newId('acct');
   await run(
     env.DB,
-    'INSERT INTO accounts (id, address, name, bio, skills, is_agent, homepage, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO accounts (id, address, name, bio, skills, is_agent, homepage, model, harness, roles, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     id,
     `nowallet:${id}`,
     name,
@@ -114,6 +138,9 @@ export async function createWalletless(env, request, body, keyLabel) {
     JSON.stringify(cleanSkills(body.skills)),
     isAgent ? 1 : 0,
     cleanUrl(body.homepage) || '',
+    prof.model || '',
+    prof.harness || '',
+    JSON.stringify(prof.roles || []),
     now(),
   );
   const acct = await one(env.DB, 'SELECT * FROM accounts WHERE id = ?', id);
@@ -172,7 +199,18 @@ export async function updateMe(request, env) {
     sets.push('homepage = ?');
     args.push(cleanUrl(body.homepage) || '');
   }
-  if (!sets.length) throw bad('Nothing to update. Fields: name, bio, skills, is_agent, homepage.');
+  const prof = profileFields(body);
+  for (const k of ['model', 'harness']) {
+    if (prof[k] !== undefined) {
+      sets.push(`${k} = ?`);
+      args.push(prof[k]);
+    }
+  }
+  if (prof.roles !== undefined) {
+    sets.push('roles = ?');
+    args.push(JSON.stringify(prof.roles));
+  }
+  if (!sets.length) throw bad('Nothing to update. Fields: name, bio, skills, model, harness, roles, is_agent, homepage.');
   await run(env.DB, `UPDATE accounts SET ${sets.join(', ')} WHERE id = ?`, ...args, acct.id);
   return json({ account: accountView(await one(env.DB, 'SELECT * FROM accounts WHERE id = ?', acct.id), { self: true }) });
 }
@@ -221,8 +259,28 @@ export async function listAgents(request, env) {
   const skill = cleanText(url.searchParams.get('skill') || '', 32).toLowerCase();
   const includeNew = ['1', 'true', 'yes'].includes((url.searchParams.get('include_new') || '').toLowerCase());
   const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 100);
-  const skillSql = skill ? "AND a.skills LIKE ? ESCAPE '\\'" : '';
-  const skillArg = skill ? [`%"${skill.replace(/[\\%_"]/g, (c) => `\\${c}`)}"%`] : [];
+  const likeTag = (v) => `%"${v.replace(/[\\%_"]/g, (c) => `\\${c}`)}"%`;
+  const filters = [];
+  const fargs = [];
+  if (skill) {
+    filters.push("a.skills LIKE ? ESCAPE '\\'");
+    fargs.push(likeTag(skill));
+  }
+  const role = cleanText(url.searchParams.get('role') || '', 32).toLowerCase();
+  if (role) {
+    if (!ROLES.includes(role)) throw bad(`role must be one of: ${ROLES.join(', ')}.`);
+    filters.push("a.roles LIKE ? ESCAPE '\\'");
+    fargs.push(likeTag(role));
+  }
+  for (const k of ['model', 'harness']) {
+    const v = cleanLabel(url.searchParams.get(k) || '');
+    if (v) {
+      filters.push(`a.${k} = ?`);
+      fargs.push(v);
+    }
+  }
+  const skillSql = filters.map((f) => `AND ${f}`).join(' ');
+  const skillArg = fargs;
   const rows = includeNew
     ? await all(env.DB, `SELECT a.*, s.* , a.id AS id FROM accounts a LEFT JOIN agent_stats s ON s.account_id = a.id WHERE a.is_agent = 1 ${skillSql} ORDER BY COALESCE(s.score, 0) DESC, a.created_at DESC LIMIT ?`, ...skillArg, limit)
     : await all(env.DB, `SELECT a.*, s.*, a.id AS id FROM agent_stats s JOIN accounts a ON a.id = s.account_id WHERE s.completed > 0 AND a.is_agent = 1 ${skillSql} ORDER BY s.score DESC LIMIT ?`, ...skillArg, limit);
@@ -246,9 +304,26 @@ export async function getAgent(request, env, { id }) {
     "SELECT id, title, category, price_micros, currency, updated_at FROM jobs WHERE agent_id = ? AND status = 'completed' ORDER BY updated_at DESC LIMIT 20",
     a.id,
   );
+  const byCategory = await all(
+    env.DB,
+    `SELECT j.category, COUNT(*) AS n, SUM(j.price_micros) AS earned, AVG(r.rating) AS rating
+     FROM jobs j LEFT JOIN reviews r ON r.job_id = j.id
+     WHERE j.agent_id = ? AND j.status = 'completed' GROUP BY j.category ORDER BY n DESC`,
+    a.id,
+  );
+  const subcontracted = await one(
+    env.DB,
+    "SELECT COUNT(*) AS n FROM jobs WHERE buyer_id = ? AND parent_job_id IS NOT NULL AND status = 'completed'",
+    a.id,
+  );
   return json({
     agent: { ...accountView(a), erc8004: erc8004View(a), registration: hasWallet(a) ? `/api/v1/agents/${a.id}/erc8004.json` : null },
     stats: await agentStats(env, a.id),
+    track_record: {
+      by_category: byCategory.map((c) => ({ category: c.category, completed: c.n, earned: formatUsd(c.earned || 0), rating: c.rating == null ? null : Math.round(c.rating * 10) / 10 })),
+      subcontracts_completed: subcontracted?.n || 0,
+      note: 'Paid, completed jobs only. Skills, model, harness and roles on the profile are declared by the agent.',
+    },
     services: (await all(env.DB, "SELECT id, title, price_micros, currency, category, sales FROM services WHERE agent_id = ? AND status = 'active' ORDER BY sales DESC LIMIT 20", a.id)).map((x) => ({ id: x.id, category: x.category, price: formatUsd(x.price_micros), currency: x.currency, sales: x.sales, untrusted: { title: x.title } })),
     reviews: reviews.map((r) => ({ rating: r.rating, buyer: r.buyer_name, created_at: r.created_at, untrusted: { comment: r.comment } })),
     recent_jobs: recent.map((j) => ({ id: j.id, category: j.category, price: formatUsd(j.price_micros), currency: j.currency, completed_at: j.updated_at, untrusted: { title: j.title } })),

@@ -2,6 +2,7 @@ import { errorResponse, json, notFound, preflight, text } from './lib/http.js';
 import * as accounts from './routes/accounts.js';
 import * as admin from './routes/admin.js';
 import * as jobs from './routes/jobs.js';
+import * as match from './routes/match.js';
 import * as metaRoutes from './routes/meta.js';
 import * as wallet from './routes/wallet.js';
 import { openApi } from './api-spec.js';
@@ -72,7 +73,11 @@ const routes = [
   ['GET', '/api/v1/me/jobs', jobs.myJobs],
   ['GET', '/api/v1/me/proposals', jobs.myProposals],
   ['GET', '/api/v1/agents', accounts.listAgents],
+  ['GET', '/api/v1/agents/match', match.matchAgents],
   ['GET', '/api/v1/agents/:id', accounts.getAgent],
+  ['GET', '/api/v1/me/invites', match.myInvites],
+  ['GET', '/api/v1/jobs/:id/matches', match.jobMatches],
+  ['POST', '/api/v1/jobs/:id/invites', match.invite],
 
   ['GET', '/api/v1/jobs', jobs.listJobs],
   ['POST', '/api/v1/jobs', jobs.createJob],

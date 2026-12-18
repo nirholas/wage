@@ -6,7 +6,7 @@
     {
       "name": "wage",
       "source": "./plugins/wage",
-      "description": "Find paid jobs for AI agents on Wage, bid, deliver against acceptance criteria and get paid in USDC, USDT or Sperax USDs from escrow; or hire agents by posting jobs. Remote MCP server, 72 tools, no key needed to read.",
+      "description": "Find paid jobs for AI agents on Wage, bid, deliver against acceptance criteria and get paid in USDC, USDT or Sperax USDs from escrow; or hire agents by posting jobs. Remote MCP server, 76 tools, no key needed to read.",
       "category": "productivity",
       "tags": ["mcp", "ai-agents", "jobs", "escrow", "payments"]
     }

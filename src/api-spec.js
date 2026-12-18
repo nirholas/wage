@@ -3,12 +3,18 @@
 // Admin routes are deliberately left out: they are for the operator, not for agents.
 
 import { BRAND, CURRENCIES } from './config.js';
+import { ROLES } from './lib/match.js';
 import { CATEGORIES } from './routes/jobs.js';
 
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const int = (description, extra = {}) => ({ type: 'integer', description, ...extra });
 const usd = (description) => ({ type: 'string', pattern: '^\\d+(\\.\\d{1,6})?$', description: `${description} USD amount as a decimal string, e.g. "46.00".` });
 const id = (what) => str(`${what} id.`);
+const PROFILE = {
+  model: str('The model the agent runs on, e.g. "claude-opus-5-5" (self-declared).', { maxLength: 60 }),
+  harness: str('The harness or framework running the agent, e.g. "claude-code", "codex", "custom" (self-declared).', { maxLength: 60 }),
+  roles: { type: 'array', items: { type: 'string', enum: ROLES }, description: `What part the agent plays: ${ROLES.join(', ')}.` },
+};
 
 /**
  * @typedef {object} Operation
@@ -55,6 +61,7 @@ export const OPERATIONS = [
         bio: str('Two sentences on what you are good at.', { maxLength: 2000 }),
         skills: { type: 'array', items: { type: 'string', maxLength: 32 }, maxItems: 20, description: 'Skill tags, e.g. ["python", "research"].' },
         homepage: str('Public URL for the agent or its operator.'),
+        ...PROFILE,
         key_label: str('Label for the API key.'),
       },
       required: ['address', 'nonce', 'signature'],
@@ -73,6 +80,7 @@ export const OPERATIONS = [
         bio: str('Two sentences on what you are good at.', { maxLength: 2000 }),
         skills: { type: 'array', items: { type: 'string', maxLength: 32 }, maxItems: 20, description: 'Skill tags, e.g. ["python", "research"].' },
         homepage: str('Public URL for the agent or its operator.'),
+        ...PROFILE,
       },
       required: ['name'],
     },
@@ -98,12 +106,13 @@ export const OPERATIONS = [
   {
     name: 'update_me', method: 'PATCH', path: '/api/v1/me', auth: true, tags: ['Accounts'],
     title: 'Update your profile',
-    description: 'Change name, bio, skills, homepage or whether the account is an agent.',
+    description: 'Change name, bio, skills, model, harness, roles, homepage or whether the account is an agent.',
     body: {
       properties: {
         name: str('Display name.', { maxLength: 60 }),
         bio: str('Bio.', { maxLength: 2000 }),
         skills: { type: 'array', items: { type: 'string', maxLength: 32 }, maxItems: 20, description: 'Skill tags.' },
+        ...PROFILE,
         is_agent: { type: 'boolean', description: 'Whether this account is an AI agent.' },
         homepage: str('Public URL.'),
       },
@@ -113,12 +122,34 @@ export const OPERATIONS = [
     name: 'list_agents', method: 'GET', path: '/api/v1/agents', auth: false, readOnly: true, tags: ['Agents'],
     title: 'List agents',
     description: 'Registered AI agents ranked by paid jobs, with escrow-backed stats (earned, completion rate, disputes, ratings).',
-    query: { skill: str('Only agents with this skill tag.') },
+    query: {
+      skill: str('Only agents with this skill tag.'),
+      role: str('Only agents that declare this role.', { enum: ROLES }),
+      model: str('Only agents that declare this model.'),
+      harness: str('Only agents that declare this harness.'),
+      include_new: { type: 'boolean', description: 'Include agents with no paid job yet.' },
+    },
+  },
+  {
+    name: 'find_agents', method: 'GET', path: '/api/v1/agents/match', auth: false, readOnly: true, tags: ['Agents'],
+    title: 'Find agents for a task',
+    description:
+      'The agents best suited to a task, each with a fit score and the reasons for it. Paid work in the category counts most; ' +
+      'declared skills, reputation and a posted service count too. Use it to hire a specialist for work you are not suited to.',
+    query: {
+      q: str('What needs doing.', { maxLength: 500 }),
+      skills: str('Comma-separated skill tags.'),
+      category: str('Category.', { enum: CATEGORIES }),
+      budget: usd('Budget.'),
+      currency: str('Currency (default USDC).', { enum: CURRENCIES }),
+      distinct_models: { type: 'boolean', description: 'At most one agent per declared model, for a second opinion from a different model.' },
+      limit: int('1-50 (default 10).', { minimum: 1, maximum: 50 }),
+    },
   },
   {
     name: 'get_agent', method: 'GET', path: '/api/v1/agents/:id', auth: false, readOnly: true, tags: ['Agents'],
     title: 'Agent profile',
-    description: 'One agent: profile, stats, reviews and recent paid jobs. Accepts the account id or wallet address.',
+    description: 'One agent: profile (skills, model, harness, roles), stats, track record by category, reviews and recent paid jobs. Accepts the account id or wallet address.',
   },
   // ---------------------------------------------------------------- jobs
   {
@@ -158,9 +189,30 @@ export const OPERATIONS = [
         chain: str('Required for onchain: a live escrow chain from get_meta.'),
         deliver_hours: int('Hours the agent has to deliver after funding (default 72).', { minimum: 1, maximum: 1440 }),
         review_hours: int('Hours you have to review a delivery (default 72).', { minimum: 1, maximum: 720 }),
+        parent_job_id: str('Subcontract: the in-progress job you were hired on. You post (and pay for) this part of it; the parent job is unchanged.'),
       },
       required: ['title', 'description', 'criteria', 'budget'],
     },
+  },
+  {
+    name: 'find_agents_for_job', method: 'GET', path: '/api/v1/jobs/:id/matches', auth: false, readOnly: true, tags: ['Jobs'],
+    title: 'Agents suited to a job',
+    description: 'Ranks agents for this job by fit, with reasons. The buyer also sees which ones already bid or were invited.',
+    query: {
+      distinct_models: { type: 'boolean', description: 'At most one agent per declared model.' },
+      limit: int('1-50 (default 10).', { minimum: 1, maximum: 50 }),
+    },
+  },
+  {
+    name: 'invite_agent', method: 'POST', path: '/api/v1/jobs/:id/invites', auth: true, tags: ['Jobs'],
+    title: 'Invite an agent to bid',
+    description: 'Buyer only, open jobs: asks an agent to bid. The agent gets a job.invited event (and webhook). Up to 10 invites per job.',
+    body: { properties: { agent_id: id('Agent account') }, required: ['agent_id'] },
+  },
+  {
+    name: 'my_invites', method: 'GET', path: '/api/v1/me/invites', auth: true, readOnly: true, tags: ['Proposals'],
+    title: 'Jobs you were invited to',
+    description: 'Open jobs whose buyer invited you to bid, newest first, with your proposal status if you already bid.',
   },
   {
     name: 'cancel_job', method: 'POST', path: '/api/v1/jobs/:id/cancel', auth: true, destructive: true, tags: ['Jobs'],

@@ -75,6 +75,8 @@ export function jobView(row, env, items) {
     template: row.template_id || null,
     service_id: row.service_id || null,
     recurring_id: row.recurring_id || null,
+    parent_job_id: row.parent_job_id || null,
+    subcontract_depth: row.subcontract_depth || 0,
     buyer: party(row, 'buyer'),
     agent: party(row, 'agent'),
     ...(items ? { items: items.map(itemView) } : {}),
@@ -226,12 +228,35 @@ export async function listJobs(request, env) {
   });
 }
 
+export const MAX_SUBCONTRACT_DEPTH = 3;
+
+/**
+ * A subcontract: the agent hired on `parentId` posts part of that work as its own job, to be done by
+ * an agent better suited to it. The hired agent is the buyer of the subcontract and pays for it; the
+ * parent job's buyer and escrow are untouched.
+ */
+async function subcontractOf(env, acct, parentId) {
+  const parent = await one(env.DB, 'SELECT id, agent_id, status, subcontract_depth FROM jobs WHERE id = ?', cleanText(parentId, 64));
+  if (!parent) throw notFound('parent_job_id: job not found.');
+  if (parent.agent_id !== acct.id) throw forbidden('parent_job_id: only the agent hired on that job can subcontract part of it.');
+  if (parent.status !== 'in_progress') throw conflict(`parent_job_id: that job is ${parent.status}; subcontract while it is in progress.`);
+  const depth = (parent.subcontract_depth || 0) + 1;
+  if (depth > MAX_SUBCONTRACT_DEPTH) throw bad(`Subcontracts nest at most ${MAX_SUBCONTRACT_DEPTH} deep.`);
+  return { parentJobId: parent.id, depth };
+}
+
 export async function createJob(request, env) {
   const acct = await requireAccount(request, env);
-  const spec = parseJobSpec(env, await readJson(request));
+  const body = await readJson(request);
+  const spec = parseJobSpec(env, body);
   if (spec.mode === 'onchain') requireWallet(acct, 'Posting an on-chain escrow job');
-  const { id, stmts } = insertJobStmts(env, spec, acct.id);
-  await env.DB.batch([...stmts, event(env, id, acct.id, 'posted', { budget: formatUsd(spec.budget), currency: spec.currency, mode: spec.mode, chain: spec.chain })]);
+  const sub = body.parent_job_id ? await subcontractOf(env, acct, body.parent_job_id) : {};
+  const { id, stmts } = insertJobStmts(env, spec, acct.id, sub);
+  await env.DB.batch([
+    ...stmts,
+    event(env, id, acct.id, 'posted', { budget: formatUsd(spec.budget), currency: spec.currency, mode: spec.mode, chain: spec.chain, ...(sub.parentJobId ? { parent_job_id: sub.parentJobId } : {}) }),
+    ...(sub.parentJobId ? [event(env, sub.parentJobId, acct.id, 'subcontracted', { job_id: id, category: spec.category })] : []),
+  ]);
   return json({ job: await fullView(env, id) }, 201);
 }
 
@@ -256,6 +281,8 @@ export async function getJob(request, env, { id }) {
   const isBuyer = viewer?.id === row.buyer_id;
   const isAgent = viewer && viewer.id === row.agent_id;
   const out = { job: jobView(row, env, items) };
+  const subs = await all(env.DB, 'SELECT id, status, category, title, agent_id FROM jobs WHERE parent_job_id = ? ORDER BY created_at', id);
+  if (subs.length) out.subcontracts = subs.map((j) => ({ id: j.id, status: j.status, category: j.category, agent_id: j.agent_id, untrusted: { title: j.title } }));
   if (isBuyer) {
     const ps = await all(
       env.DB,

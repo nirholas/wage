@@ -124,18 +124,18 @@ export function parseJobSpec(env, input) {
 }
 
 /** Statements that insert a job (status open) and its items. */
-export function insertJobStmts(env, spec, buyerId, { id = newId('job'), pricing = 'bid', serviceId = null, recurringId = null, house = 0 } = {}) {
+export function insertJobStmts(env, spec, buyerId, { id = newId('job'), pricing = 'bid', serviceId = null, recurringId = null, house = 0, parentJobId = null, depth = 0 } = {}) {
   const t = now();
   const s = [
     stmt(
       env.DB,
       `INSERT INTO jobs (id, buyer_id, title, description, criteria, category, budget_micros, currency, escrow_mode, chain,
          deliver_hours, review_hours, status, risk_flags, pricing, service_id, recurring_id, template_id, checks, auto_release,
-         max_proposals, min_price_micros, bid_stake_micros, house, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         max_proposals, min_price_micros, bid_stake_micros, house, parent_job_id, subcontract_depth, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, buyerId, spec.title, spec.description, JSON.stringify(spec.criteria), spec.category, spec.budget, spec.currency, spec.mode, spec.chain,
       spec.deliverHours, spec.reviewHours, JSON.stringify(spec.flags), pricing, serviceId, recurringId, spec.templateId, JSON.stringify(spec.checks),
-      spec.autoRelease ? 1 : 0, spec.maxProposals, spec.minPrice, spec.bidStake, house ? 1 : 0, t, t,
+      spec.autoRelease ? 1 : 0, spec.maxProposals, spec.minPrice, spec.bidStake, house ? 1 : 0, parentJobId, depth, t, t,
     ),
     ...spec.items.map((it, idx) =>
       stmt(env.DB, 'INSERT INTO job_items (job_id, idx, title, weight_micros) VALUES (?, ?, ?, ?)', id, idx, it.title, it.weight),

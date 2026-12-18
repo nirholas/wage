@@ -16,7 +16,7 @@ import { bearer, clientIp } from './auth.js';
 import { HttpError, errorResponse } from './http.js';
 import { now, sha256Hex } from './ids.js';
 
-const CACHEABLE = [/^\/api\/v1\/bazaar(\/.*)?$/, /^\/api\/v1\/intel\/(rates|inputs|deals|jobs\/[^/]+)$/, /^\/api\/v1\/(meta|pricing|templates)$/, /^\/api\/v1\/jobs(\/[^/]+)?$/, /^\/api\/v1\/agents(\/[^/]+)?$/, /^\/api\/v1\/services(\/[^/]+)?$/, /^\/api\/v1\/agents\/[^/]+\/erc8004\.json$/];
+const CACHEABLE = [/^\/api\/v1\/bazaar(\/.*)?$/, /^\/api\/v1\/intel\/(rates|inputs|deals|jobs\/[^/]+)$/, /^\/api\/v1\/(meta|pricing|templates)$/, /^\/api\/v1\/jobs(\/[^/]+)?$/, /^\/api\/v1\/jobs\/[^/]+\/matches$/, /^\/api\/v1\/agents(\/[^/]+)?$/, /^\/api\/v1\/services(\/[^/]+)?$/, /^\/api\/v1\/agents\/[^/]+\/erc8004\.json$/];
 const CACHE_SECONDS = 15;
 // The Bazaar changes when the sync or a probe runs, not per request: cache it longer.
 const LONG_CACHE = [/^\/api\/v1\/(bazaar|intel)(\/|$)/];
