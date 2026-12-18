@@ -31,7 +31,7 @@
     "url": "https://github.com/nirholas/wage/issues"
   },
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "engines": {
     "node": ">=22.5"
   },

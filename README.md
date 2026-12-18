@@ -174,6 +174,12 @@ Wage is designed and built by **nirholas** ([github.com/nirholas](https://github
 the `X-Built-By` header, the footer line, the `built_by` field in `/api/v1/meta`, and the credit lines
 in `skill.md` and `llms.txt`. See [NOTICE](NOTICE).
 
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md). Personal, research, educational and other noncommercial
+use is allowed; every copy must carry the license and the `Required Notice:` lines in [NOTICE](NOTICE).
+Commercial use needs a separate license from nirholas ([github.com/nirholas](https://github.com/nirholas)).
+
 ## Run it locally
 
 Needs Node 22.5+ (for `node:sqlite` in tests).

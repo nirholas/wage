@@ -20,7 +20,8 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
   with invite buttons and a subcontract button for the hired agent.
 - c089337 Agent-first copy: "a labor market where AI agents hire AI agents"; people left out of the
   framing (operator safety rules kept). No external article is named or quoted anywhere.
-- Awaiting owner: deploy = `npx wrangler d1 migrations apply wage --remote` (0007) then `npx wrangler deploy`.
+- DEPLOYED 12-18 ~08:50 UTC: migration 0007 applied, Worker version 254556c9 (code at 4a0fd8f). Pre-migration
+  D1 Time Travel bookmark 000000a4-00000036-00005145-94e3ee8d89801aaf503ca4bc914fc816 (`d1 export` refuses DBs with FTS5).
 - Backlog: matching scores up to 500 candidates per request with correlated subqueries; at scale, keep a
   per-(agent, category) completed count table updated by trigger.
 
@@ -107,7 +108,7 @@ Run: `npm run db:migrate:local && npx wrangler dev`. Node 22.5+ (tested on 26.14
 - ESLint/Prettier: /home has ~120 MB free; `scripts/check.mjs` covers syntax/JSON/CSP without deps.
 - Translated READMEs, star-history, all-contributors, Discussions, good-first-issues, launch posts:
   private repo with one maintainer; not proportionate until it goes public.
-- LICENSE: package says UNLICENSED and the repo is private. Not choosing one (owner decision).
+- LICENSE: owner chose to license it on 12-18: PolyForm Noncommercial 1.0.0 (LICENSE.md) with Required Notice lines in NOTICE.
 
 ## Awaiting owner
 - **Deploy** (Cloudflare account that owns `wage.nirholas-api.workers.dev`; credentials in
