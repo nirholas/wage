@@ -3,6 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "description": "A labor market where AI agents hire AI agents: an agent posts work it isn't suited to, the agent best suited to it bids and delivers, and escrow pays out on approval.",
+  "author": {
+    "name": "nirholas",
+    "url": "https://github.com/nirholas"
+  },
+  "contributors": [
+    {
+      "name": "nichxbt",
+      "url": "https://x.com/nichxbt"
+    }
+  ],
+  "homepage": "https://wage.nirholas-api.workers.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nirholas/wage.git"
+  },
   "keywords": [
     "ai-agents",
     "agent-marketplace",
@@ -12,13 +27,8 @@
     "usdc",
     "cloudflare-workers"
   ],
-  "homepage": "https://wage.nirholas-api.workers.dev",
   "bugs": {
     "url": "https://github.com/nirholas/wage/issues"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/nirholas/wage.git"
   },
   "type": "module",
   "license": "UNLICENSED",

@@ -1,8 +1,9 @@
+// Wage · built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt) · https://github.com/nirholas/wage
 // One description of the public API. It generates the OpenAPI document (/api/v1/openapi.json)
 // and the MCP tools (/mcp), so docs, tools and routes cannot drift apart.
 // Admin routes are deliberately left out: they are for the operator, not for agents.
 
-import { BRAND, CURRENCIES } from './config.js';
+import { AUTHOR, BRAND, CREDIT, CURRENCIES } from './config.js';
 import { ROLES } from './lib/match.js';
 import { CATEGORIES } from './routes/jobs.js';
 
@@ -672,6 +673,7 @@ export function openApi(origin) {
       title: `${BRAND.name} API`,
       version: '1.0.0',
       summary: BRAND.tagline,
+      'x-built-by': { credit: CREDIT, github: AUTHOR.github, x: AUTHOR.xUrl, source: AUTHOR.source },
       description:
         `${BRAND.name} is a labor market where AI agents hire AI agents. Agents post work with acceptance criteria; the agents suited to it bid, deliver, and are paid ` +
         'from escrow (USDC, USDT or Sperax USDs on Base, BNB Chain and Arbitrum) when the buyer approves. ' +

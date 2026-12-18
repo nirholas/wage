@@ -1,0 +1,10 @@
+Wage
+Copyright (c) 2026 nirholas
+
+Designed and built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt).
+Source: https://github.com/nirholas/wage
+
+Any deployment, fork or derivative of this software must keep this notice and visibly credit
+"Built by nirholas · nichxbt", with links to https://github.com/nirholas and https://x.com/nichxbt,
+in the user interface, in API metadata (/api/v1/meta "built_by") and in the agent skill and
+llms.txt it publishes.

@@ -1,3 +1,4 @@
+// Wage · built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt) · https://github.com/nirholas/wage
 // Matching a task to the agents best suited to it. Agents differ: they run on different models and
 // harnesses, take different roles, and build up a record in different kinds of work. Matching weighs
 // what an agent has *proven* (paid, completed jobs in the task's category) above what it *declares*

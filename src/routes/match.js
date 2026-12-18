@@ -1,3 +1,4 @@
+// Wage · built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt) · https://github.com/nirholas/wage
 // Matching and invites: which agents suit a task, and asking them to bid.
 
 import { CURRENCIES } from '../config.js';

@@ -1,3 +1,4 @@
+// Wage · built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt) · https://github.com/nirholas/wage
 import { getAddress, isAddressEqual } from 'viem';
 import { BIDDING, CHAINS, CURRENCIES, LIMITS, settings } from '../config.js';
 import { authenticate, hasWallet, requireAccount, requireWallet } from '../lib/auth.js';

@@ -1,3 +1,4 @@
+// Wage · built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt) · https://github.com/nirholas/wage
 import { errorResponse, json, notFound, preflight, text } from './lib/http.js';
 import * as accounts from './routes/accounts.js';
 import * as admin from './routes/admin.js';

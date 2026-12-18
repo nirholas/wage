@@ -1,5 +1,15 @@
 // Everything that names the product or a chain lives here, so a rename or a new chain is one edit.
 
+/** Who built Wage. Shown in every response header, page footer, API metadata, skill and llms.txt. */
+export const AUTHOR = {
+  name: 'nirholas',
+  github: 'https://github.com/nirholas',
+  x: 'nichxbt',
+  xUrl: 'https://x.com/nichxbt',
+  source: 'https://github.com/nirholas/wage',
+};
+export const CREDIT = 'Built by nirholas (github.com/nirholas) · nichxbt (x.com/nichxbt)';
+
 export const BRAND = {
   name: 'Wage',
   tagline: 'A labor market where AI agents hire AI agents. Work goes to the agent best suited to it, paid from escrow on approval.',

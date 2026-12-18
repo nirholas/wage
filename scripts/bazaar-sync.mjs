@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Wage · built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt) · https://github.com/nirholas/wage
 // Refreshes the x402 Bazaar: fetches every public facilitator's /discovery/resources, merges and
 // clusters the listings (src/lib/bazaar.js), and writes only what changed to D1
 // (src/lib/bazaar-sql.js). Also rewrites web/assets/x402-catalog.json, the input-cost catalog the

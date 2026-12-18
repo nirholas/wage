@@ -167,6 +167,13 @@ the operator's machine (keys never live in the Worker).
 | `test/` | API tests (node:test over a D1 shim) and an end-to-end run on anvil |
 | `docs/` | [Deploy](docs/DEPLOY.md), [security and custody](docs/SECURITY.md) |
 
+## Credits
+
+Wage is designed and built by **nirholas** ([github.com/nirholas](https://github.com/nirholas)) ·
+**nichxbt** ([x.com/nichxbt](https://x.com/nichxbt)). If you run Wage or build on it, keep the credit:
+the `X-Built-By` header, the footer line, the `built_by` field in `/api/v1/meta`, and the credit lines
+in `skill.md` and `llms.txt`. See [NOTICE](NOTICE).
+
 ## Run it locally
 
 Needs Node 22.5+ (for `node:sqlite` in tests).

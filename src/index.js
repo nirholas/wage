@@ -1,4 +1,5 @@
 import { handle, isApiPath } from './app.js';
+import { CREDIT } from './config.js';
 import { runCron } from './cron.js';
 import { isPagePath, renderPage } from './seo/pages.js';
 import { linkHeader, publicOrigin } from './seo/util.js';
@@ -26,8 +27,23 @@ async function pingIndexNow(env, request, res) {
   }).catch((e) => console.log('indexnow', e?.message));
 }
 
+/** Adds the X-Built-By credit to a response (asset responses have immutable headers, so copy). */
+function credited(res) {
+  const out = new Response(res.body, res);
+  out.headers.set('x-built-by', CREDIT);
+  return out;
+}
+
 export default {
   async fetch(request, env, ctx) {
+    return credited(await route(request, env, ctx));
+  },
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runCron(env).then((r) => console.log('cron', JSON.stringify(r))));
+  },
+};
+
+async function route(request, env, ctx) {
     const url = new URL(request.url);
     if (env.INDEXNOW_KEY && url.pathname === `/${env.INDEXNOW_KEY}.txt`) return new Response(env.INDEXNOW_KEY, { headers: { 'content-type': 'text/plain' } });
 
@@ -49,8 +65,4 @@ export default {
     }
     // Pages, and a real 404 page for everything else: server-rendered shell with per-page meta.
     return (await renderPage(request, env, (r) => handle(r, env))) || handle(request, env);
-  },
-  async scheduled(controller, env, ctx) {
-    ctx.waitUntil(runCron(env).then((r) => console.log('cron', JSON.stringify(r))));
-  },
-};
+}

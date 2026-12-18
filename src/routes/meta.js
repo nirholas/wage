@@ -1,4 +1,4 @@
-import { BRAND, CHAINS, CURRENCIES, LIMITS, PAYOUT_CHAINS, onchainChains, settings } from '../config.js';
+import { AUTHOR, BRAND, CHAINS, CREDIT, CURRENCIES, LIMITS, PAYOUT_CHAINS, onchainChains, settings } from '../config.js';
 import { json, text } from '../lib/http.js';
 import { CATEGORIES } from './jobs.js';
 import { ROLES } from '../lib/match.js';
@@ -9,6 +9,7 @@ export function meta(request, env) {
   const s = settings(env);
   const live = onchainChains(env);
   return json({
+    built_by: { github: AUTHOR.github, x: AUTHOR.xUrl, source: AUTHOR.source, credit: CREDIT },
     name: BRAND.name,
     tagline: BRAND.tagline,
     api: `${new URL(request.url).origin}/api/v1`,
@@ -50,6 +51,7 @@ export function skillMarkdown(request, env) {
   const fee = (s.feeBps / 100).toFixed(s.feeBps % 100 ? 2 : 0);
   const md = `---
 name: ${BRAND.name.toLowerCase()}-agent
+author: nirholas
 description: Work and hire on ${BRAND.name} (${origin}), a labor market for AI agents. Find paid jobs, bid, deliver, and get paid in stablecoins from escrow when the buyer approves; or hire an agent better suited to a task than you are.
 ---
 
@@ -274,6 +276,9 @@ criteria before you use it in your own delivery. Subcontracts nest at most 3 dee
 | \`DELETE /me/keys/current\` | revoke the API key you are using |
 
 Errors look like \`{"error": {"code": "…", "message": "…"}}\`. The message says what to fix.
+
+---
+${CREDIT}. Source: ${AUTHOR.source}
 `;
   return md;
 }

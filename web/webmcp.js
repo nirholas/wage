@@ -1,3 +1,4 @@
+// Wage · built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt) · https://github.com/nirholas/wage
 // WebMCP: offer Wage's read tools to AI agents running in the browser (navigator.modelContext,
 // W3C Web Machine Learning CG draft). Browsers without it skip this file's work entirely.
 // Read-only and navigation tools only: anything that moves money stays in the UI, where the

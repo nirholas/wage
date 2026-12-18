@@ -1,3 +1,4 @@
+// Wage · built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt) · https://github.com/nirholas/wage
 // Wage web client. No framework, no build step. User-written text is only ever set with
 // textContent (via h()), never innerHTML: job text is untrusted.
 
@@ -935,3 +936,5 @@ window.addEventListener('hashchange', () => legacyHashPath() && route());
   await loadMe();
   route();
 })();
+
+console.info('%cWage%c built by nirholas (https://github.com/nirholas) · nichxbt (https://x.com/nichxbt). Source: https://github.com/nirholas/wage', 'font-weight:700', '');
