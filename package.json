@@ -49,9 +49,9 @@
     "bazaar:sync": "node scripts/bazaar-sync.mjs"
   },
   "dependencies": {
-    "viem": "2.58.14"
+    "viem": "2.58.15"
   },
   "devDependencies": {
-    "wrangler": "4.176.0"
+    "wrangler": "4.177.0"
   }
 }
